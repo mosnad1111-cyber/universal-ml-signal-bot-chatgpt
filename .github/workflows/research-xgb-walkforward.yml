@@ -17,7 +17,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: isolated-xgb-deep-diagnostics-dec2026
+  group: isolated-xgb-extended-model-comparison-dec2026
   cancel-in-progress: false
 
 jobs:
