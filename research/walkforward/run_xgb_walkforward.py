@@ -13,6 +13,7 @@ import numpy as np
 import pandas as pd
 from sklearn.metrics import roc_auc_score, average_precision_score, brier_score_loss, log_loss, accuracy_score, balanced_accuracy_score
 from xgboost import XGBClassifier
+from sklearn.ensemble import HistGradientBoostingClassifier
 from config import BTC_DATA_SYMBOL, GOLD_DATA_SYMBOL, RR, DIVISOR, SL_ATR_MULT, SIGNAL_LABEL_HORIZON_BARS
 from market import fetch, add_features
 from ai_engine import FEATURES, _label_direction
@@ -22,6 +23,15 @@ DIRS=((1,"BUY"),(0,"SELL"))
 HORIZON={"5m":36,"15m":24,"1h":18}
 FULL=list(FEATURES)
 LEAN=[f for f in FULL if f not in {"ema9","ema20","ema50","ema200","macd_hist"}]
+# Prespecified feature ablations: each removes one coherent information family.
+FEATURE_SETS={
+    "production_full": FULL,
+    "research_lean": LEAN,
+    "no_context": [f for f in FULL if not f.startswith(("ctx15_","ctx1h_"))],
+    "no_candle_shape": [f for f in FULL if f not in {"body","upper_wick","lower_wick"}],
+    "no_volatility": [f for f in FULL if f not in {"atr_pct","atr_rank"}],
+    "no_momentum_macd": [f for f in FULL if f not in {"ret1","ret3","ret6","macd","macd_signal","macd_hist"}],
+}
 PARAMS=dict(n_estimators=350,max_depth=4,learning_rate=.035,subsample=.85,colsample_bytree=.85,min_child_weight=6,reg_alpha=.15,reg_lambda=2.0,objective="binary:logistic",eval_metric="logloss",tree_method="hist",random_state=42,n_jobs=1)
 
 def horizon_for(tf):
@@ -80,11 +90,16 @@ def make_training(history, labels, gap):
     frame=pd.concat(parts).sort_index(kind="stable") if parts else None
     return nonoverlap(frame,gap) if frame is not None else None
 
-def fit(frame, features):
+def fit(frame, features, algorithm="xgb"):
     if frame is None or len(frame)<200 or frame["_target"].nunique()!=2: return None,"insufficient_rows_or_single_class"
     counts=frame["_target"].value_counts()
     if int(counts.min())<30: return None,"insufficient_class_count:"+str(int(counts.min()))
-    model=XGBClassifier(**PARAMS); model.fit(frame[features],frame["_target"])
+    if algorithm == "hist_gradient_boosting":
+        model=HistGradientBoostingClassifier(max_iter=250,learning_rate=.05,max_leaf_nodes=15,
+            l2_regularization=2.0,random_state=42)
+    else:
+        model=XGBClassifier(**PARAMS)
+    model.fit(frame[features],frame["_target"])
     return model,None
 
 def metrics(y,p,baseline_rate):
@@ -156,8 +171,10 @@ def run(asset,symbol,tf,bars,folds,min_train):
             if candidates.empty: continue
             xt=candidates[FEATURES[:-1]].copy(); xt["direction"]=d
             truth=candidates["_target"].to_numpy(dtype=int)
-            for name,features in (("production_full",FULL),("research_lean",LEAN)):
-                model,error=fit(train,features)
+            experiments=[(name,features,"xgb") for name,features in FEATURE_SETS.items()]
+            experiments.append(("hist_gradient_boosting_full",FULL,"hist_gradient_boosting"))
+            for name,features,algorithm in experiments:
+                model,error=fit(train,features,algorithm)
                 if error:
                     rows.append({"asset":asset,"timeframe":tf,"fold":k+1,"direction":dname,"model":name,"error":error,"train_rows":len(train) if train is not None else 0})
                     continue
@@ -167,7 +184,8 @@ def run(asset,symbol,tf,bars,folds,min_train):
                     continue
                 baseline_rate=float(train_direction["_target"].mean())
                 p=model.predict_proba(xt[features])[:,1]; m=metrics(truth,p,baseline_rate)
-                permutation.extend(permutation_rows(model,xt[features],truth,features,p,asset,tf,k+1,dname,name,repeats=5))
+                if name in ("production_full","research_lean"):
+                    permutation.extend(permutation_rows(model,xt[features],truth,features,p,asset,tf,k+1,dname,name,repeats=5))
                 rows.append({"asset":asset,"timeframe":tf,"fold":k+1,"direction":dname,"model":name,"train_rows":len(train),"test_start":str(xt.index[0]),"test_end":str(xt.index[-1]),**m})
                 print(f" fold={k+1} {dname} {name} n={m['n']} AUC={m['auc']} BrierSkill={m['brier_skill']}",flush=True)
     manifest={"asset":asset,"symbol":symbol,"timeframe":tf,"requested_bars":bars,"completed_bars":n,
@@ -212,8 +230,14 @@ def main():
       "test_blocks":"contiguous and non-overlapping; samples within each direction are greedily spaced by the label horizon",
       "labels":"production baseline entry/SL/TP geometry; unresolved rows excluded; ambiguous same-candle outcome is conservative SL",
       "models":{"production_full":"production XGBoost hyperparameters and all production features",
-        "research_lean":"same model/labels excluding raw EMA levels and MACD histogram"},
-      "permutation_importance":"For each held-out fold/direction/model, independently shuffle each non-constant feature 5 times; delta_auc=baseline AUC minus permuted AUC, delta_brier=permuted Brier minus baseline Brier. Positive values indicate useful held-out contribution; negative values suggest noise or harmful reliance. Correlated features can mask one another.",
+        "research_lean":"same XGBoost/labels excluding raw EMA levels and MACD histogram",
+        "no_context":"XGBoost with ctx15/ctx1h features removed",
+        "no_candle_shape":"XGBoost with body and wick features removed",
+        "no_volatility":"XGBoost with ATR pct/rank features removed",
+        "no_momentum_macd":"XGBoost with returns and MACD-family features removed",
+        "hist_gradient_boosting_full":"scikit-learn HistGradientBoosting with full production feature set; alternative algorithm benchmark"},
+      "ablation_design":"All feature-family ablations use the exact same chronological folds, labels, candidate rows, and XGBoost hyperparameters as production_full. One alternative HistGradientBoosting model is also tested on the full feature set. No tuning on test folds.",
+      "permutation_importance":"For production_full and research_lean only, each held-out fold/direction independently shuffles each non-constant feature 5 times; delta_auc=baseline AUC minus permuted AUC, delta_brier=permuted Brier minus baseline Brier. Positive values indicate useful held-out contribution; negative values suggest noise or harmful reliance. Correlated features can mask one another.",
       "limitations":"OHLC simulations, not broker fills; no spread/slippage/fees; AUC is ranking, Brier skill measures calibration vs constant base rate; permutation importance is fold-specific and correlational, not causal.",
       "database_access":False,"bot_write_access":False,"data":manifests,"errors":errors}
     (out/"run_manifest.json").write_text(json.dumps(manifest,indent=2),encoding="utf-8")
