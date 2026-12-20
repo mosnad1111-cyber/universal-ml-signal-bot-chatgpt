@@ -12,22 +12,22 @@ or signal execution. It fetches public OHLC via the existing market adapters.
 ## Protocol
 - Only completed candles are used.
 - Higher-timeframe features are shifted to their candle close before as-of joining.
-- Contiguous forward test folds do not overlap.
+- Contiguous forward test folds do not overlap. Within each fold and direction, selected samples are greedily spaced by the label horizon to reduce overlapping outcome windows.
 - Each fold is trained only on bars strictly before its test block.
-- Unresolved future-label horizons at the end of training history are naturally purged.
+- Unresolved future-label horizons at the end of training history are naturally purged. Test outcomes must also finish inside their own fold.
 - Labels use the production baseline entry/SL/TP geometry and conservative same-candle handling.
 - Reports AUC, PR-AUC, Brier score/skill, log loss, accuracy and balanced accuracy.
 
 ## Run locally
-Use Python 3.11+ in a fresh virtual environment. Install the repository requirements,
+Use Python 3.11+ in a fresh virtual environment. The default 20,000 bars provides enough matured, non-overlapping training samples; smaller datasets may fail the minimum sample gates. Install the repository requirements,
 then run:
 
     python -m pip install -r requirements.txt
-    python research/walkforward/run_xgb_walkforward.py --bars 5000 --folds 5
+    python research/walkforward/run_xgb_walkforward.py --bars 20000 --folds 5
 
 Subset example:
 
-    python research/walkforward/run_xgb_walkforward.py --assets BTC GOLD --timeframes 5m 15m --bars 5000 --folds 5
+    python research/walkforward/run_xgb_walkforward.py --assets BTC GOLD --timeframes 5m 15m --bars 20000 --folds 5
 
 Outputs are written to research_output/:
 - run_manifest.json: source, exact time range, source warnings and errors.
