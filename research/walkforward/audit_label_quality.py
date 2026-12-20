@@ -4,6 +4,8 @@ from __future__ import annotations
 import argparse, json
 from pathlib import Path
 from datetime import datetime, timezone
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import numpy as np
 import pandas as pd
 from config import BTC_DATA_SYMBOL, GOLD_DATA_SYMBOL, RR, DIVISOR, SL_ATR_MULT, SIGNAL_LABEL_HORIZON_BARS
