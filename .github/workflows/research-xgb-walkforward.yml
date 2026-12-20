@@ -6,7 +6,7 @@ on:
       - research/isolated-xgb-walkforward-dec2026
     paths:
       - '.github/workflows/research-xgb-walkforward.yml'
-      - 'research/walkforward/**'
+      - 'research/walkforward/run_xgb_walkforward.py'
       - 'ai_engine.py'
       - 'market.py'
       - 'config.py'
