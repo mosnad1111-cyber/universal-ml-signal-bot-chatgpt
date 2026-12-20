@@ -81,7 +81,7 @@ def nonoverlap(frame, gap):
     mask = [(pd.Timestamp(ts), int(d)) in selected for ts, d in zip(frame.index, frame["direction"])]
     return frame.loc[mask].sort_index(kind="stable")
 
-def make_training(history, labels, gap):
+def make_training(history, labels, gap, deduplicate=True):
     base=history[FEATURES[:-1]]
     valid=base.notna().all(axis=1)
     parts=[]
@@ -91,7 +91,7 @@ def make_training(history, labels, gap):
             z=base.loc[mask].copy(); z["direction"]=d
             z["_target"]=labels[d].loc[mask].astype(int).values; parts.append(z)
     frame=pd.concat(parts).sort_index(kind="stable") if parts else None
-    return nonoverlap(frame,gap) if frame is not None else None
+    return (nonoverlap(frame,gap) if deduplicate else frame) if frame is not None else None
 
 def fit(frame, features, algorithm="xgb", gap=48, direction=None):
     if frame is None or frame.empty: return None,"no_training_rows"
@@ -196,7 +196,9 @@ def run(asset,symbol,tf,bars,folds,min_train):
     for k in range(folds):
         start=first+k*block; end=first+(k+1)*block if k<folds-1 else n
         hist=x.iloc[:start].copy()
-        train=make_training(hist,labels_for(hist,tf),gap)
+        history_labels=labels_for(hist,tf)
+        train=make_training(hist,history_labels,gap,deduplicate=True)
+        train_all=make_training(hist,history_labels,gap,deduplicate=False)
         test=x.iloc[start:end]; valid=test[FEATURES[:-1]].notna().all(axis=1)
         for d,dname in DIRS:
             yt=yall[d].reindex(test.index)
@@ -212,27 +214,28 @@ def run(asset,symbol,tf,bars,folds,min_train):
             if candidates.empty: continue
             xt=candidates[FEATURES[:-1]].copy(); xt["direction"]=d
             truth=candidates["_target"].to_numpy(dtype=int)
-            experiments=[(name,features,"xgb") for name,features in FEATURE_SETS.items()]
+            experiments=[(name,features,"xgb",train) for name,features in FEATURE_SETS.items()]
             experiments.extend([
-                ("hist_gradient_boosting_full",FULL,"hist_gradient_boosting"),
-                ("xgb_balanced",FULL,"xgb_balanced"),
-                ("xgb_platt",FULL,"xgb_platt"),
-                ("directional_xgb",NO_DIRECTION,"xgb_directional"),
+                ("hist_gradient_boosting_full",FULL,"hist_gradient_boosting",train),
+                ("xgb_balanced",FULL,"xgb_balanced",train),
+                ("xgb_platt",FULL,"xgb_platt",train),
+                ("directional_xgb",NO_DIRECTION,"xgb_directional",train),
+                ("production_all_samples_full",FULL,"xgb",train_all),
             ])
-            for name,features,algorithm in experiments:
-                model,error=fit(train,features,algorithm,gap=gap,direction=d)
+            for name,features,algorithm,fit_train in experiments:
+                model,error=fit(fit_train,features,algorithm,gap=gap,direction=d)
                 if error:
-                    rows.append({"asset":asset,"timeframe":tf,"fold":k+1,"direction":dname,"model":name,"error":error,"train_rows":len(train) if train is not None else 0})
+                    rows.append({"asset":asset,"timeframe":tf,"fold":k+1,"direction":dname,"model":name,"error":error,"train_rows":len(fit_train) if fit_train is not None else 0})
                     continue
-                train_direction=train[train["direction"]==d] if train is not None else pd.DataFrame()
+                train_direction=fit_train[fit_train["direction"]==d] if fit_train is not None else pd.DataFrame()
                 if train_direction.empty:
-                    rows.append({"asset":asset,"timeframe":tf,"fold":k+1,"direction":dname,"model":name,"error":"no_directional_training_rows","train_rows":len(train) if train is not None else 0})
+                    rows.append({"asset":asset,"timeframe":tf,"fold":k+1,"direction":dname,"model":name,"error":"no_directional_training_rows","train_rows":len(fit_train) if fit_train is not None else 0})
                     continue
                 baseline_rate=float(train_direction["_target"].mean())
                 p=model.predict_proba(xt[features])[:,1]; m=metrics(truth,p,baseline_rate)
                 if name in ("production_full","research_lean"):
                     permutation.extend(permutation_rows(model,xt[features],truth,features,p,asset,tf,k+1,dname,name,repeats=5))
-                rows.append({"asset":asset,"timeframe":tf,"fold":k+1,"direction":dname,"model":name,"train_rows":len(train),"test_start":str(xt.index[0]),"test_end":str(xt.index[-1]),**m})
+                rows.append({"asset":asset,"timeframe":tf,"fold":k+1,"direction":dname,"model":name,"train_rows":len(fit_train),"test_start":str(xt.index[0]),"test_end":str(xt.index[-1]),**m})
                 print(f" fold={k+1} {dname} {name} n={m['n']} AUC={m['auc']} BrierSkill={m['brier_skill']}",flush=True)
     manifest={"asset":asset,"symbol":symbol,"timeframe":tf,"requested_bars":bars,"completed_bars":n,
       "first_utc":x.index[0].isoformat(),"last_utc":x.index[-1].isoformat(),"source":source,
@@ -284,8 +287,9 @@ def main():
         "hist_gradient_boosting_full":"scikit-learn HistGradientBoosting with full production feature set; alternative algorithm benchmark",
         "xgb_balanced":"XGBoost with scale_pos_weight computed only from each fold's training labels",
         "xgb_platt":"XGBoost with sigmoid probability calibration fitted on a later chronological calibration slice separated by the label horizon",
-        "directional_xgb":"Separate XGBoost fit for BUY and SELL using the same fold but without a direction feature"},
-      "ablation_design":"Feature-family ablations use identical chronological folds, labels, and candidate rows. Additional diagnostics compare class weighting, chronological Platt calibration, and separate directional models. Calibration data is later than base-model training and separated by a label-horizon purge. No tuning on test folds.",
+        "directional_xgb":"Separate XGBoost fit for BUY and SELL using the same fold but without a direction feature",
+        "production_all_samples_full":"XGBoost with production features and hyperparameters trained on every eligible labeled row, matching production training sample inclusion without research non-overlap thinning"},
+      "ablation_design":"Feature-family ablations use identical chronological folds, labels, and candidate rows. Additional diagnostics compare class weighting, chronological Platt calibration, separate directional models, and production-style training on all eligible overlapping rows versus research training with non-overlap thinning. Calibration data is later than base-model training and separated by a label-horizon purge. No tuning on test folds.",
       "permutation_importance":"For production_full and research_lean only, each held-out fold/direction independently shuffles each non-constant feature 5 times; delta_auc=baseline AUC minus permuted AUC, delta_brier=permuted Brier minus baseline Brier. Positive values indicate useful held-out contribution; negative values suggest noise or harmful reliance. Correlated features can mask one another.",
       "limitations":"OHLC simulations, not broker fills; no spread/slippage/fees; AUC is ranking, Brier skill measures calibration vs constant base rate; permutation importance is fold-specific and correlational, not causal.",
       "database_access":False,"bot_write_access":False,"data":manifests,"errors":errors}
