@@ -55,15 +55,27 @@ jobs:
             --min-train-bars 8000 \
             --out research_output
 
-      - name: Upload walk-forward report
+      - name: Audit censored and ambiguous training labels
+        env:
+          PYTHONUNBUFFERED: '1'
+        run: |
+          python research/walkforward/audit_label_quality.py \
+            --assets BTC GOLD \
+            --timeframes 5m 15m 1h \
+            --bars 20000 \
+            --out research_output/label_quality.csv
+
+      - name: Upload walk-forward and label-quality reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: xgb-walkforward-report-${{ github.run_id }}
+          name: xgb-deep-diagnostics-${{ github.run_id }}
           path: |
             research_output/run_manifest.json
             research_output/fold_metrics.csv
             research_output/summary.csv
             research_output/permutation_importance.csv
+            research_output/label_quality.csv
+            research_output/label_quality_manifest.json
           if-no-files-found: warn
           retention-days: 30
