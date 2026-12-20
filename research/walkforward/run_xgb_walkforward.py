@@ -19,6 +19,9 @@ FULL=list(FEATURES)
 LEAN=[f for f in FULL if f not in {"ema9","ema20","ema50","ema200","macd_hist"}]
 PARAMS=dict(n_estimators=350,max_depth=4,learning_rate=.035,subsample=.85,colsample_bytree=.85,min_child_weight=6,reg_alpha=.15,reg_lambda=2.0,objective="binary:logistic",eval_metric="logloss",tree_method="hist",random_state=42,n_jobs=1)
 
+def horizon_for(tf):
+    return max(HORIZON[tf],max(1,int(SIGNAL_LABEL_HORIZON_BARS)))
+
 def contexts(symbol, tf, frame):
     x=frame.copy().sort_index()
     needed={"5m":("15m","1h"),"15m":("1h",),"1h":()}[tf]
@@ -39,10 +42,34 @@ def contexts(symbol, tf, frame):
     return x
 
 def labels_for(x,tf):
-    horizon=max(HORIZON[tf],max(1,int(SIGNAL_LABEL_HORIZON_BARS)))
-    return {d:_label_direction(x,d,horizon,rr=RR,divisor=DIVISOR,sl_atr_mult=SL_ATR_MULT,strategy="baseline",timeframe=tf) for d,_ in DIRS}
+    h=horizon_for(tf)
+    return {d:_label_direction(x,d,h,rr=RR,divisor=DIVISOR,sl_atr_mult=SL_ATR_MULT,strategy="baseline",timeframe=tf) for d,_ in DIRS}
 
-def make_training(history, labels):
+def nonoverlap(frame, gap):
+    """Greedy chronological selection: no same-direction outcome windows overlap."""
+    if frame is None or frame.empty: return frame
+    kept=[]
+    for direction,_ in DIRS:
+        part=frame[frame["direction"]==direction].sort_index(kind="stable")
+        positions=frame.index.union(part.index).get_indexer(part.index)
+        last=-10**12
+        for idx,pos in zip(part.index,positions):
+            if pos>=last+gap:
+                kept.append(idx); last=pos
+    if not kept: return frame.iloc[0:0]
+    # Index can contain both directions at one candle; preserve the chosen pair.
+    selected=[]
+    for direction,_ in DIRS:
+        part=frame[frame["direction"]==direction].sort_index(kind="stable")
+        positions=frame.index.union(part.index).get_indexer(part.index)
+        last=-10**12
+        for idx,pos in zip(part.index,positions):
+            if pos>=last+gap:
+                selected.append((idx,direction)); last=pos
+    mask=[(idx,d) in set(selected) for idx,d in zip(frame.index,frame["direction"])]
+    return frame.loc[mask].sort_index(kind="stable")
+
+def make_training(history, labels, gap):
     base=history[FEATURES[:-1]]
     valid=base.notna().all(axis=1)
     parts=[]
@@ -51,7 +78,8 @@ def make_training(history, labels):
         if mask.any():
             z=base.loc[mask].copy(); z["direction"]=d
             z["_target"]=labels[d].loc[mask].astype(int).values; parts.append(z)
-    return pd.concat(parts).sort_index(kind="stable") if parts else None
+    frame=pd.concat(parts).sort_index(kind="stable") if parts else None
+    return nonoverlap(frame,gap) if frame is not None else None
 
 def fit(frame, features):
     if frame is None or len(frame)<200 or frame._target.nunique()!=2: return None,"insufficient_rows_or_single_class"
@@ -78,7 +106,7 @@ def run(asset,symbol,tf,bars,folds,min_train):
     raw=fetch(symbol,tf,period=bars); source=raw.attrs.get("market_data_source","unknown"); warning=raw.attrs.get("market_data_warning","")
     if len(raw)>1: raw=raw.iloc[:-1].copy()
     x=contexts(symbol,tf,add_features(raw)).replace([np.inf,-np.inf],np.nan)
-    yall=labels_for(x,tf); n=len(x)
+    yall=labels_for(x,tf); n=len(x); gap=horizon_for(tf)
     if n<min_train+folds*100: raise RuntimeError(f"Only {n} completed bars; insufficient for requested folds")
     first=max(min_train,int(n*.50)); block=(n-first)//folds
     if block<100: raise RuntimeError(f"Test block too small: {block}")
@@ -86,13 +114,22 @@ def run(asset,symbol,tf,bars,folds,min_train):
     for k in range(folds):
         start=first+k*block; end=first+(k+1)*block if k<folds-1 else n
         hist=x.iloc[:start].copy()
-        train=make_training(hist,labels_for(hist,tf))
+        train=make_training(hist,labels_for(hist,tf),gap)
         test=x.iloc[start:end]; valid=test[FEATURES[:-1]].notna().all(axis=1)
         for d,dname in DIRS:
-            yt=yall[d].reindex(test.index); mask=valid & yt.notna()
+            yt=yall[d].reindex(test.index)
+            # Require the full label observation horizon to finish inside this test fold.
+            positions=x.index.get_indexer(test.index)
+            within_fold=pd.Series((positions+gap)<end,index=test.index)
+            mask=valid & yt.notna() & within_fold
             if not mask.any(): continue
-            xt=test.loc[mask,FEATURES[:-1]].copy(); xt["direction"]=d
-            truth=yt.loc[mask].astype(int).values
+            candidates=test.loc[mask,FEATURES[:-1]].copy()
+            candidates["direction"]=d
+            candidates["_target"]=yt.loc[mask].astype(int).values
+            candidates=nonoverlap(candidates,gap)
+            if candidates.empty: continue
+            xt=candidates[FEATURES[:-1]].copy(); xt["direction"]=d
+            truth=candidates["_target"].to_numpy(dtype=int)
             for name,features in (("production_full",FULL),("research_lean",LEAN)):
                 model,error=fit(train,features)
                 if error:
@@ -103,7 +140,7 @@ def run(asset,symbol,tf,bars,folds,min_train):
                 print(f" fold={k+1} {dname} {name} n={m['n']} AUC={m['auc']} BrierSkill={m['brier_skill']}",flush=True)
     manifest={"asset":asset,"symbol":symbol,"timeframe":tf,"requested_bars":bars,"completed_bars":n,
       "first_utc":x.index[0].isoformat(),"last_utc":x.index[-1].isoformat(),"source":source,
-      "source_warning":warning,"folds":folds,"test_block_bars":block}
+      "source_warning":warning,"folds":folds,"test_block_bars":block,"nonoverlap_gap_bars":gap}
     return rows,manifest
 
 def summarize(rows):
@@ -122,12 +159,12 @@ def summarize(rows):
 
 def main():
     p=argparse.ArgumentParser(description="Isolated BTC/Gold XGBoost walk-forward benchmark")
-    p.add_argument("--bars",type=int,default=5000); p.add_argument("--folds",type=int,default=5)
-    p.add_argument("--min-train-bars",type=int,default=1800)
+    p.add_argument("--bars",type=int,default=20000); p.add_argument("--folds",type=int,default=5)
+    p.add_argument("--min-train-bars",type=int,default=8000)
     p.add_argument("--assets",nargs="+",choices=("BTC","GOLD"),default=["BTC","GOLD"])
     p.add_argument("--timeframes",nargs="+",choices=TF,default=list(TF))
     p.add_argument("--out",default="research_output"); a=p.parse_args()
-    if a.bars<2500 or a.folds<2: p.error("--bars >=2500 and --folds >=2 required")
+    if a.bars<10000 or a.folds<2: p.error("--bars >=10000 and --folds >=2 required")
     out=Path(a.out); out.mkdir(parents=True,exist_ok=True)
     symbols={"BTC":BTC_DATA_SYMBOL,"GOLD":GOLD_DATA_SYMBOL}; rows=[]; manifests=[]; errors=[]
     for asset in a.assets:
@@ -140,7 +177,8 @@ def main():
     summary=summarize(rows)
     manifest={"run_utc":datetime.now(timezone.utc).isoformat(),"method":"expanding chronological walk-forward",
       "train_cutoff":"strictly before each test block; unresolved future-label horizon excluded automatically",
-      "test_blocks":"contiguous and non-overlapping","labels":"production baseline entry/SL/TP geometry; unresolved rows excluded; ambiguous same-candle outcome is conservative SL",
+      "test_blocks":"contiguous and non-overlapping; samples within each direction are greedily spaced by the label horizon",
+      "labels":"production baseline entry/SL/TP geometry; unresolved rows excluded; ambiguous same-candle outcome is conservative SL",
       "models":{"production_full":"production XGBoost hyperparameters and all production features",
         "research_lean":"same model/labels excluding raw EMA levels and MACD histogram"},
       "limitations":"OHLC simulations, not broker fills; no spread/slippage/fees; AUC is ranking, Brier skill measures calibration vs constant base rate",
