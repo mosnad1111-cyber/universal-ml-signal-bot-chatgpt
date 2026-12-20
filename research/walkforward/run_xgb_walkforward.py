@@ -100,6 +100,33 @@ def metrics(y,p,baseline_rate):
       "balanced_accuracy":float(balanced_accuracy_score(y,pred)) if both else None,
       "mean_probability":float(p.mean())}
 
+def permutation_rows(model, xt, truth, features, base_probability, asset, tf, fold, direction, model_name, repeats=5):
+    """Held-out permutation importance; positive delta means the feature helps."""
+    rng=np.random.default_rng(20261220 + fold)
+    base_auc=float(roc_auc_score(truth,base_probability)) if len(np.unique(truth))==2 else None
+    base_brier=float(brier_score_loss(truth,base_probability))
+    rows=[]
+    for feature in features:
+        if feature == "direction":
+            continue  # constant within this directional test cohort
+        auc_deltas=[]; brier_deltas=[]
+        original=xt[feature].to_numpy(copy=True)
+        for _ in range(repeats):
+            permuted=xt.copy()
+            permuted[feature]=rng.permutation(original)
+            p=model.predict_proba(permuted[features])[:,1]
+            if base_auc is not None:
+                auc_deltas.append(base_auc-float(roc_auc_score(truth,p)))
+            brier_deltas.append(float(brier_score_loss(truth,p))-base_brier)
+        rows.append({
+            "asset":asset,"timeframe":tf,"fold":fold,"direction":direction,
+            "model":model_name,"feature":feature,"repeats":repeats,
+            "delta_auc_mean":float(np.mean(auc_deltas)) if auc_deltas else None,
+            "delta_brier_mean":float(np.mean(brier_deltas)),
+            "base_auc":base_auc,"base_brier":base_brier,"test_n":int(len(truth))
+        })
+    return rows
+
 def run(asset,symbol,tf,bars,folds,min_train):
     print(f"\n[{asset} {tf}] fetching {bars} candles",flush=True)
     raw=fetch(symbol,tf,period=bars); source=raw.attrs.get("market_data_source","unknown"); warning=raw.attrs.get("market_data_warning","")
@@ -145,7 +172,7 @@ def run(asset,symbol,tf,bars,folds,min_train):
     manifest={"asset":asset,"symbol":symbol,"timeframe":tf,"requested_bars":bars,"completed_bars":n,
       "first_utc":x.index[0].isoformat(),"last_utc":x.index[-1].isoformat(),"source":source,
       "source_warning":warning,"folds":folds,"test_block_bars":block,"nonoverlap_gap_bars":gap}
-    return rows,manifest
+    return rows,permutation,manifest
 
 def summarize(rows):
     valid=[r for r in rows if "error" not in r]; out=[]
@@ -170,11 +197,11 @@ def main():
     p.add_argument("--out",default="research_output"); a=p.parse_args()
     if a.bars<10000 or a.folds<2: p.error("--bars >=10000 and --folds >=2 required")
     out=Path(a.out); out.mkdir(parents=True,exist_ok=True)
-    symbols={"BTC":BTC_DATA_SYMBOL,"GOLD":GOLD_DATA_SYMBOL}; rows=[]; manifests=[]; errors=[]
+    symbols={"BTC":BTC_DATA_SYMBOL,"GOLD":GOLD_DATA_SYMBOL}; rows=[]; permutation=[]; manifests=[]; errors=[]
     for asset in a.assets:
         for tf in a.timeframes:
             try:
-                r,m=run(asset,symbols[asset],tf,a.bars,a.folds,a.min_train_bars); rows+=r; manifests.append(m)
+                r,pi,m=run(asset,symbols[asset],tf,a.bars,a.folds,a.min_train_bars); rows+=r; permutation+=pi; manifests.append(m)
             except Exception as exc:
                 errors.append({"asset":asset,"timeframe":tf,"error":f"{type(exc).__name__}: {exc}"})
                 print(f"ERROR {asset} {tf}: {type(exc).__name__}: {exc}",flush=True)
@@ -185,7 +212,7 @@ def main():
       "labels":"production baseline entry/SL/TP geometry; unresolved rows excluded; ambiguous same-candle outcome is conservative SL",
       "models":{"production_full":"production XGBoost hyperparameters and all production features",
         "research_lean":"same model/labels excluding raw EMA levels and MACD histogram"},
-      "limitations":"OHLC simulations, not broker fills; no spread/slippage/fees; AUC is ranking, Brier skill measures calibration vs constant base rate",
+      "permutation_importance":"For each held-out fold/direction/model, independently shuffle each non-constant feature 5 times; delta_auc=baseline AUC minus permuted AUC, delta_brier=permuted Brier minus baseline Brier. Positive values indicate useful held-out contribution; negative values suggest noise or harmful reliance. Correlated features can mask one another.",\n      "limitations":"OHLC simulations, not broker fills; no spread/slippage/fees; AUC is ranking, Brier skill measures calibration vs constant base rate; permutation importance is fold-specific and correlational, not causal.",
       "database_access":False,"bot_write_access":False,"data":manifests,"errors":errors}
     (out/"run_manifest.json").write_text(json.dumps(manifest,indent=2),encoding="utf-8")
     pd.DataFrame(rows).to_csv(out/"fold_metrics.csv",index=False)
