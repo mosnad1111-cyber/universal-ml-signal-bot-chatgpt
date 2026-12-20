@@ -174,7 +174,7 @@ def main():
     for asset in a.assets:
         for tf in a.timeframes:
             try:
-                r,m=run(asset,symbols[asset],tf,a.bars,a.folds,a.min_train); rows+=r; manifests.append(m)
+                r,m=run(asset,symbols[asset],tf,a.bars,a.folds,a.min_train_bars); rows+=r; manifests.append(m)
             except Exception as exc:
                 errors.append({"asset":asset,"timeframe":tf,"error":f"{type(exc).__name__}: {exc}"})
                 print(f"ERROR {asset} {tf}: {type(exc).__name__}: {exc}",flush=True)
