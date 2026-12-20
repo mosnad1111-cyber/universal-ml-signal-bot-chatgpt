@@ -64,5 +64,6 @@ jobs:
             research_output/run_manifest.json
             research_output/fold_metrics.csv
             research_output/summary.csv
+            research_output/permutation_importance.csv
           if-no-files-found: warn
           retention-days: 30
