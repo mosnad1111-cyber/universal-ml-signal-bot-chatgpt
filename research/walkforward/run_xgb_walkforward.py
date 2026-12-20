@@ -4,6 +4,11 @@ from __future__ import annotations
 import argparse, json
 from pathlib import Path
 from datetime import datetime, timezone
+import sys
+
+# Make repository-root modules (config.py, market.py, ai_engine.py) importable
+# when this file is executed directly from its nested research directory.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import numpy as np
 import pandas as pd
 from sklearn.metrics import roc_auc_score, average_precision_score, brier_score_loss, log_loss, accuracy_score, balanced_accuracy_score
