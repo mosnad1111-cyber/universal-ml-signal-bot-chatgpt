@@ -136,7 +136,7 @@ def run(asset,symbol,tf,bars,folds,min_train):
     if n<min_train+folds*100: raise RuntimeError(f"Only {n} completed bars; insufficient for requested folds")
     first=max(min_train,int(n*.50)); block=(n-first)//folds
     if block<100: raise RuntimeError(f"Test block too small: {block}")
-    rows=[]
+    rows=[]; permutation=[]
     for k in range(folds):
         start=first+k*block; end=first+(k+1)*block if k<folds-1 else n
         hist=x.iloc[:start].copy()
@@ -167,6 +167,7 @@ def run(asset,symbol,tf,bars,folds,min_train):
                     continue
                 baseline_rate=float(train_direction["_target"].mean())
                 p=model.predict_proba(xt[features])[:,1]; m=metrics(truth,p,baseline_rate)
+                permutation.extend(permutation_rows(model,xt[features],truth,features,p,asset,tf,k+1,dname,name,repeats=5))
                 rows.append({"asset":asset,"timeframe":tf,"fold":k+1,"direction":dname,"model":name,"train_rows":len(train),"test_start":str(xt.index[0]),"test_end":str(xt.index[-1]),**m})
                 print(f" fold={k+1} {dname} {name} n={m['n']} AUC={m['auc']} BrierSkill={m['brier_skill']}",flush=True)
     manifest={"asset":asset,"symbol":symbol,"timeframe":tf,"requested_bars":bars,"completed_bars":n,
@@ -217,6 +218,7 @@ def main():
     (out/"run_manifest.json").write_text(json.dumps(manifest,indent=2),encoding="utf-8")
     pd.DataFrame(rows).to_csv(out/"fold_metrics.csv",index=False)
     pd.DataFrame(summary).to_csv(out/"summary.csv",index=False)
+    pd.DataFrame(permutation).to_csv(out/"permutation_importance.csv",index=False)
     print("\nSUMMARY\n",pd.DataFrame(summary).to_string(index=False) if summary else "No scored folds.")
     print("Output:",out.resolve(),"Errors:",len(errors))
     if errors: raise SystemExit(2)
