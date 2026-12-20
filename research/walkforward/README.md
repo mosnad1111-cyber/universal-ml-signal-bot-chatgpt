@@ -16,7 +16,7 @@ or signal execution. It fetches public OHLC via the existing market adapters.
 - Each fold is trained only on bars strictly before its test block.
 - Unresolved future-label horizons at the end of training history are naturally purged. Test outcomes must also finish inside their own fold.
 - Labels use the production baseline entry/SL/TP geometry and conservative same-candle handling.
-- Reports AUC, PR-AUC, Brier score/skill, log loss, accuracy and balanced accuracy.
+- Reports AUC, PR-AUC, Brier score/skill, log loss, accuracy and balanced accuracy. Brier skill is benchmarked against the direction-specific training-period prevalence, never the test-period outcome rate.
 
 ## Run locally
 Use Python 3.11+ in a fresh virtual environment. The default 20,000 bars provides enough matured, non-overlapping training samples; smaller datasets may fail the minimum sample gates. Install the repository requirements,
