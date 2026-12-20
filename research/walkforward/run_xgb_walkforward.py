@@ -88,15 +88,15 @@ def fit(frame, features):
     model=XGBClassifier(**PARAMS); model.fit(frame[features],frame["_target"])
     return model,None
 
-def metrics(y,p):
+def metrics(y,p,baseline_rate):
     y=np.asarray(y,dtype=int); p=np.clip(np.asarray(p,dtype=float),1e-7,1-1e-7)
     if not len(y): return {"n":0}
-    base=float(y.mean()); b=float(brier_score_loss(y,p)); bb=float(brier_score_loss(y,np.full(len(y),base)))
+    base=float(np.clip(baseline_rate,1e-7,1-1e-7)); b=float(brier_score_loss(y,p)); bb=float(brier_score_loss(y,np.full(len(y),base)))
     both=len(np.unique(y))==2; pred=(p>=.5).astype(int)
     return {"n":int(len(y)),"tp":int(y.sum()),"sl":int(len(y)-y.sum()),"tp_rate":base,
       "auc":float(roc_auc_score(y,p)) if both else None,
       "pr_auc":float(average_precision_score(y,p)) if both else None,
-      "brier":b,"baseline_brier":bb,"brier_skill":float(1-b/bb) if bb>0 else None,
+      "brier":b,"baseline_brier":bb,"baseline_train_rate":base,"brier_skill":float(1-b/bb) if bb>0 else None,
       "log_loss":float(log_loss(y,p,labels=[0,1])),"accuracy":float(accuracy_score(y,pred)),
       "balanced_accuracy":float(balanced_accuracy_score(y,pred)) if both else None,
       "mean_probability":float(p.mean())}
@@ -135,7 +135,12 @@ def run(asset,symbol,tf,bars,folds,min_train):
                 if error:
                     rows.append({"asset":asset,"timeframe":tf,"fold":k+1,"direction":dname,"model":name,"error":error,"train_rows":len(train) if train is not None else 0})
                     continue
-                p=model.predict_proba(xt[features])[:,1]; m=metrics(truth,p)
+                train_direction=train[train["direction"]==d] if train is not None else pd.DataFrame()
+                if train_direction.empty:
+                    rows.append({"asset":asset,"timeframe":tf,"fold":k+1,"direction":dname,"model":name,"error":"no_directional_training_rows","train_rows":len(train) if train is not None else 0})
+                    continue
+                baseline_rate=float(train_direction["_target"].mean())
+                p=model.predict_proba(xt[features])[:,1]; m=metrics(truth,p,baseline_rate)
                 rows.append({"asset":asset,"timeframe":tf,"fold":k+1,"direction":dname,"model":name,"train_rows":len(train),"test_start":str(xt.index[0]),"test_end":str(xt.index[-1]),**m})
                 print(f" fold={k+1} {dname} {name} n={m['n']} AUC={m['auc']} BrierSkill={m['brier_skill']}",flush=True)
     manifest={"asset":asset,"symbol":symbol,"timeframe":tf,"requested_bars":bars,"completed_bars":n,
@@ -151,7 +156,7 @@ def summarize(rows):
         total=sum(r["n"] for r in g); row=dict(zip(("asset","timeframe","direction","model"),key))
         row.update(folds_scored=len(g),n=total,tp=sum(r["tp"] for r in g),sl=sum(r["sl"] for r in g))
         row["tp_rate"]=row["tp"]/total if total else None
-        for metric in ("auc","pr_auc","brier","baseline_brier","brier_skill","log_loss","accuracy","balanced_accuracy","mean_probability"):
+        for metric in ("auc","pr_auc","brier","baseline_brier","baseline_train_rate","brier_skill","log_loss","accuracy","balanced_accuracy","mean_probability"):
             vals=[(r[metric],r["n"]) for r in g if r.get(metric) is not None]
             row[metric]=sum(v*w for v,w in vals)/sum(w for _,w in vals) if vals else None
         out.append(row)
