@@ -213,7 +213,8 @@ def main():
       "labels":"production baseline entry/SL/TP geometry; unresolved rows excluded; ambiguous same-candle outcome is conservative SL",
       "models":{"production_full":"production XGBoost hyperparameters and all production features",
         "research_lean":"same model/labels excluding raw EMA levels and MACD histogram"},
-      "permutation_importance":"For each held-out fold/direction/model, independently shuffle each non-constant feature 5 times; delta_auc=baseline AUC minus permuted AUC, delta_brier=permuted Brier minus baseline Brier. Positive values indicate useful held-out contribution; negative values suggest noise or harmful reliance. Correlated features can mask one another.",\n      "limitations":"OHLC simulations, not broker fills; no spread/slippage/fees; AUC is ranking, Brier skill measures calibration vs constant base rate; permutation importance is fold-specific and correlational, not causal.",
+      "permutation_importance":"For each held-out fold/direction/model, independently shuffle each non-constant feature 5 times; delta_auc=baseline AUC minus permuted AUC, delta_brier=permuted Brier minus baseline Brier. Positive values indicate useful held-out contribution; negative values suggest noise or harmful reliance. Correlated features can mask one another.",
+      "limitations":"OHLC simulations, not broker fills; no spread/slippage/fees; AUC is ranking, Brier skill measures calibration vs constant base rate; permutation importance is fold-specific and correlational, not causal.",
       "database_access":False,"bot_write_access":False,"data":manifests,"errors":errors}
     (out/"run_manifest.json").write_text(json.dumps(manifest,indent=2),encoding="utf-8")
     pd.DataFrame(rows).to_csv(out/"fold_metrics.csv",index=False)
