@@ -46,27 +46,21 @@ def labels_for(x,tf):
     return {d:_label_direction(x,d,h,rr=RR,divisor=DIVISOR,sl_atr_mult=SL_ATR_MULT,strategy="baseline",timeframe=tf) for d,_ in DIRS}
 
 def nonoverlap(frame, gap):
-    """Greedy chronological selection: no same-direction outcome windows overlap."""
-    if frame is None or frame.empty: return frame
-    kept=[]
-    for direction,_ in DIRS:
-        part=frame[frame["direction"]==direction].sort_index(kind="stable")
-        positions=frame.index.union(part.index).get_indexer(part.index)
-        last=-10**12
-        for idx,pos in zip(part.index,positions):
-            if pos>=last+gap:
-                kept.append(idx); last=pos
-    if not kept: return frame.iloc[0:0]
-    # Index can contain both directions at one candle; preserve the chosen pair.
-    selected=[]
-    for direction,_ in DIRS:
-        part=frame[frame["direction"]==direction].sort_index(kind="stable")
-        positions=frame.index.union(part.index).get_indexer(part.index)
-        last=-10**12
-        for idx,pos in zip(part.index,positions):
-            if pos>=last+gap:
-                selected.append((idx,direction)); last=pos
-    mask=[(idx,d) in set(selected) for idx,d in zip(frame.index,frame["direction"])]
+    """Greedy chronological selection per direction; avoid duplicate-index lookup."""
+    if frame is None or frame.empty:
+        return frame
+    unique_times = sorted(pd.Timestamp(t) for t in frame.index.unique())
+    positions = {t: i for i, t in enumerate(unique_times)}
+    selected = set()
+    for direction, _ in DIRS:
+        part = frame[frame["direction"] == direction].sort_index(kind="stable")
+        last = -10**12
+        for ts in part.index:
+            pos = positions[pd.Timestamp(ts)]
+            if pos >= last + gap:
+                selected.add((pd.Timestamp(ts), direction))
+                last = pos
+    mask = [(pd.Timestamp(ts), int(d)) in selected for ts, d in zip(frame.index, frame["direction"])]
     return frame.loc[mask].sort_index(kind="stable")
 
 def make_training(history, labels, gap):
