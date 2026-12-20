@@ -12,6 +12,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import numpy as np
 import pandas as pd
 from sklearn.metrics import roc_auc_score, average_precision_score, brier_score_loss, log_loss, accuracy_score, balanced_accuracy_score
+from sklearn.calibration import CalibratedClassifierCV
+from sklearn.model_selection import PredefinedSplit
 from xgboost import XGBClassifier
 from sklearn.ensemble import HistGradientBoostingClassifier
 from config import BTC_DATA_SYMBOL, GOLD_DATA_SYMBOL, RR, DIVISOR, SL_ATR_MULT, SIGNAL_LABEL_HORIZON_BARS
@@ -22,6 +24,7 @@ TF=("5m","15m","1h")
 DIRS=((1,"BUY"),(0,"SELL"))
 HORIZON={"5m":36,"15m":24,"1h":18}
 FULL=list(FEATURES)
+NO_DIRECTION=[f for f in FULL if f != "direction"]
 LEAN=[f for f in FULL if f not in {"ema9","ema20","ema50","ema200","macd_hist"}]
 # Prespecified feature ablations: each removes one coherent information family.
 FEATURE_SETS={
@@ -90,16 +93,54 @@ def make_training(history, labels, gap):
     frame=pd.concat(parts).sort_index(kind="stable") if parts else None
     return nonoverlap(frame,gap) if frame is not None else None
 
-def fit(frame, features, algorithm="xgb"):
-    if frame is None or len(frame)<200 or frame["_target"].nunique()!=2: return None,"insufficient_rows_or_single_class"
-    counts=frame["_target"].value_counts()
+def fit(frame, features, algorithm="xgb", gap=48, direction=None):
+    if frame is None or frame.empty: return None,"no_training_rows"
+    fit_frame=frame
+    if algorithm == "xgb_directional":
+        if direction is None: return None,"direction_required"
+        fit_frame=frame[frame["direction"]==direction].copy()
+        features=[f for f in features if f!="direction"]
+    min_rows=150 if algorithm=="xgb_directional" else 200
+    if len(fit_frame)<min_rows or fit_frame["_target"].nunique()!=2:
+        return None,"insufficient_rows_or_single_class"
+    counts=fit_frame["_target"].value_counts()
     if int(counts.min())<30: return None,"insufficient_class_count:"+str(int(counts.min()))
     if algorithm == "hist_gradient_boosting":
         model=HistGradientBoostingClassifier(max_iter=250,learning_rate=.05,max_leaf_nodes=15,
             l2_regularization=2.0,random_state=42)
+        model.fit(fit_frame[features],fit_frame["_target"])
+    elif algorithm == "xgb_balanced":
+        scale=float(counts.get(0,0)/max(1,counts.get(1,0)))
+        model=XGBClassifier(**{**PARAMS,"scale_pos_weight":scale})
+        model.fit(fit_frame[features],fit_frame["_target"])
+    elif algorithm == "xgb_platt":
+        # Chronological inner calibration split; leave a full label horizon unused
+        # between base-model training and calibration to reduce overlap leakage.
+        unique_times=sorted(pd.Timestamp(t) for t in fit_frame.index.unique())
+        split_pos=int(len(unique_times)*0.80)
+        train_end_pos=split_pos-max(1,int(gap))
+        if train_end_pos<1 or split_pos>=len(unique_times):
+            return None,"insufficient_times_for_chronological_calibration"
+        train_cutoff=unique_times[train_end_pos]
+        calibration_start=unique_times[split_pos]
+        selected=(fit_frame.index<train_cutoff)|(fit_frame.index>=calibration_start)
+        calibration_frame=fit_frame.loc[selected].copy()
+        fold=np.where(calibration_frame.index>=calibration_start,0,-1)
+        base_rows=calibration_frame.loc[fold==-1]
+        calibration_rows=calibration_frame.loc[fold==0]
+        if len(base_rows)<200 or len(calibration_rows)<60:
+            return None,"insufficient_rows_for_chronological_calibration"
+        calibration_counts=calibration_rows["_target"].value_counts()
+        if calibration_rows["_target"].nunique()!=2 or int(calibration_counts.min())<20:
+            return None,"insufficient_class_count_in_calibration_window"
+        cv=PredefinedSplit(test_fold=fold)
+        model=CalibratedClassifierCV(
+            estimator=XGBClassifier(**PARAMS),method="sigmoid",cv=cv,ensemble=True
+        )
+        model.fit(calibration_frame[features],calibration_frame["_target"])
     else:
         model=XGBClassifier(**PARAMS)
-    model.fit(frame[features],frame["_target"])
+        model.fit(fit_frame[features],fit_frame["_target"])
     return model,None
 
 def metrics(y,p,baseline_rate):
@@ -172,9 +213,14 @@ def run(asset,symbol,tf,bars,folds,min_train):
             xt=candidates[FEATURES[:-1]].copy(); xt["direction"]=d
             truth=candidates["_target"].to_numpy(dtype=int)
             experiments=[(name,features,"xgb") for name,features in FEATURE_SETS.items()]
-            experiments.append(("hist_gradient_boosting_full",FULL,"hist_gradient_boosting"))
+            experiments.extend([
+                ("hist_gradient_boosting_full",FULL,"hist_gradient_boosting"),
+                ("xgb_balanced",FULL,"xgb_balanced"),
+                ("xgb_platt",FULL,"xgb_platt"),
+                ("directional_xgb",NO_DIRECTION,"xgb_directional"),
+            ])
             for name,features,algorithm in experiments:
-                model,error=fit(train,features,algorithm)
+                model,error=fit(train,features,algorithm,gap=gap,direction=d)
                 if error:
                     rows.append({"asset":asset,"timeframe":tf,"fold":k+1,"direction":dname,"model":name,"error":error,"train_rows":len(train) if train is not None else 0})
                     continue
@@ -235,8 +281,11 @@ def main():
         "no_candle_shape":"XGBoost with body and wick features removed",
         "no_volatility":"XGBoost with ATR pct/rank features removed",
         "no_momentum_macd":"XGBoost with returns and MACD-family features removed",
-        "hist_gradient_boosting_full":"scikit-learn HistGradientBoosting with full production feature set; alternative algorithm benchmark"},
-      "ablation_design":"All feature-family ablations use the exact same chronological folds, labels, candidate rows, and XGBoost hyperparameters as production_full. One alternative HistGradientBoosting model is also tested on the full feature set. No tuning on test folds.",
+        "hist_gradient_boosting_full":"scikit-learn HistGradientBoosting with full production feature set; alternative algorithm benchmark",
+        "xgb_balanced":"XGBoost with scale_pos_weight computed only from each fold's training labels",
+        "xgb_platt":"XGBoost with sigmoid probability calibration fitted on a later chronological calibration slice separated by the label horizon",
+        "directional_xgb":"Separate XGBoost fit for BUY and SELL using the same fold but without a direction feature"},
+      "ablation_design":"Feature-family ablations use identical chronological folds, labels, and candidate rows. Additional diagnostics compare class weighting, chronological Platt calibration, and separate directional models. Calibration data is later than base-model training and separated by a label-horizon purge. No tuning on test folds.",
       "permutation_importance":"For production_full and research_lean only, each held-out fold/direction independently shuffles each non-constant feature 5 times; delta_auc=baseline AUC minus permuted AUC, delta_brier=permuted Brier minus baseline Brier. Positive values indicate useful held-out contribution; negative values suggest noise or harmful reliance. Correlated features can mask one another.",
       "limitations":"OHLC simulations, not broker fills; no spread/slippage/fees; AUC is ranking, Brier skill measures calibration vs constant base rate; permutation importance is fold-specific and correlational, not causal.",
       "database_access":False,"bot_write_access":False,"data":manifests,"errors":errors}
