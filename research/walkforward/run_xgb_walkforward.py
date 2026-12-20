@@ -82,10 +82,10 @@ def make_training(history, labels, gap):
     return nonoverlap(frame,gap) if frame is not None else None
 
 def fit(frame, features):
-    if frame is None or len(frame)<200 or frame._target.nunique()!=2: return None,"insufficient_rows_or_single_class"
-    counts=frame._target.value_counts()
+    if frame is None or len(frame)<200 or frame["_target"].nunique()!=2: return None,"insufficient_rows_or_single_class"
+    counts=frame["_target"].value_counts()
     if int(counts.min())<30: return None,"insufficient_class_count:"+str(int(counts.min()))
-    model=XGBClassifier(**PARAMS); model.fit(frame[features],frame._target)
+    model=XGBClassifier(**PARAMS); model.fit(frame[features],frame["_target"])
     return model,None
 
 def metrics(y,p):
