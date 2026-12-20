@@ -69,20 +69,33 @@ def main():
           for direction in ("BUY","SELL"):
             frame=classify(x,direction,horizon)
             if frame.empty: continue
-            counts=frame.outcome.value_counts()
-            total=len(frame); resolved=int(counts.get("TP",0)+counts.get("SL",0))
+            feature_frame=frame.loc[frame.time.isin(x.index[valid])].copy()
+            counts=feature_frame.outcome.value_counts()
+            total=len(frame); feature_total=len(feature_frame)
+            tp=int(counts.get("TP",0)); sl=int(counts.get("SL",0))
+            ambiguous_both=int(counts.get("AMBIGUOUS_BOTH",0))
+            ambiguous_entry_tp=int(counts.get("AMBIGUOUS_ENTRY_TP",0))
+            timeout_after_entry=int(counts.get("TIMEOUT_AFTER_ENTRY",0))
+            no_entry=int(counts.get("NO_ENTRY",0))
+            # Production maps both OHLC-ambiguous cases to class 0 (loss).
+            production_labelled=tp+sl+ambiguous_both+ambiguous_entry_tp
+            unambiguous_resolved=tp+sl
             rows.append({"asset":asset,"timeframe":tf,"direction":direction,"horizon_bars":horizon,
               "horizon_hours":horizon*{"5m":5,"15m":15,"1h":60}[tf]/60,
-              "eligible_setups":total,"feature_valid_setups":int(frame.time.isin(x.index[valid]).sum()),
-              "tp":int(counts.get("TP",0)),"sl":int(counts.get("SL",0)),
-              "ambiguous_both":int(counts.get("AMBIGUOUS_BOTH",0)),
-              "ambiguous_entry_tp":int(counts.get("AMBIGUOUS_ENTRY_TP",0)),
-              "timeout_after_entry":int(counts.get("TIMEOUT_AFTER_ENTRY",0)),
-              "no_entry":int(counts.get("NO_ENTRY",0)),
-              "resolved_tp_rate":float(counts.get("TP",0)/resolved) if resolved else None,
-              "resolved_share":float(resolved/total) if total else None,
-              "median_bars_to_entry":float(frame.entry_bars.dropna().median()) if frame.entry_bars.notna().any() else None,
-              "median_bars_to_outcome":float(frame.outcome_bars.dropna().median()) if frame.outcome_bars.notna().any() else None})
+              "eligible_setups":total,"feature_valid_setups":feature_total,
+              "tp":tp,"sl":sl,"ambiguous_both":ambiguous_both,
+              "ambiguous_entry_tp":ambiguous_entry_tp,
+              "production_loss_labels":sl+ambiguous_both+ambiguous_entry_tp,
+              "production_labelled_setups":production_labelled,
+              "timeout_after_entry":timeout_after_entry,"no_entry":no_entry,
+              "training_tp_rate":float(tp/production_labelled) if production_labelled else None,
+              "training_label_coverage":float(production_labelled/feature_total) if feature_total else None,
+              "unresolved_feature_share":float((timeout_after_entry+no_entry)/feature_total) if feature_total else None,
+              "ambiguous_share_of_labels":float((ambiguous_both+ambiguous_entry_tp)/production_labelled) if production_labelled else None,
+              "resolved_tp_rate":float(tp/unambiguous_resolved) if unambiguous_resolved else None,
+              "resolved_share_of_features":float(unambiguous_resolved/feature_total) if feature_total else None,
+              "median_bars_to_entry":float(feature_frame.entry_bars.dropna().median()) if feature_frame.entry_bars.notna().any() else None,
+              "median_bars_to_outcome":float(feature_frame.outcome_bars.dropna().median()) if feature_frame.outcome_bars.notna().any() else None})
         manifests.append({"asset":asset,"timeframe":tf,"bars":len(x),"first":x.index[0].isoformat(),"last":x.index[-1].isoformat(),
           "source":raw.attrs.get("market_data_source","unknown"),"warning":raw.attrs.get("market_data_warning","")})
         print(f"Audited {asset} {tf}: {len(x)} completed candles",flush=True)
