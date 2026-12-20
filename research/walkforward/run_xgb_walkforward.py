@@ -93,7 +93,7 @@ def metrics(y,p,baseline_rate):
     if not len(y): return {"n":0}
     base=float(np.clip(baseline_rate,1e-7,1-1e-7)); b=float(brier_score_loss(y,p)); bb=float(brier_score_loss(y,np.full(len(y),base)))
     both=len(np.unique(y))==2; pred=(p>=.5).astype(int)
-    return {"n":int(len(y)),"tp":int(y.sum()),"sl":int(len(y)-y.sum()),"tp_rate":base,
+    return {"n":int(len(y)),"tp":int(y.sum()),"sl":int(len(y)-y.sum()),"tp_rate":float(y.mean()),
       "auc":float(roc_auc_score(y,p)) if both else None,
       "pr_auc":float(average_precision_score(y,p)) if both else None,
       "brier":b,"baseline_brier":bb,"baseline_train_rate":base,"brier_skill":float(1-b/bb) if bb>0 else None,
