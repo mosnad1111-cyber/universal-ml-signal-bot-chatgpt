@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""Read-only, isolated chronological XGBoost walk-forward research runner."""
+from __future__ import annotations
+import argparse, json
+from pathlib import Path
+from datetime import datetime, timezone
+import numpy as np
+import pandas as pd
+from sklearn.metrics import roc_auc_score, average_precision_score, brier_score_loss, log_loss, accuracy_score, balanced_accuracy_score
+from xgboost import XGBClassifier
+from config import BTC_DATA_SYMBOL, GOLD_DATA_SYMBOL, RR, DIVISOR, SL_ATR_MULT, SIGNAL_LABEL_HORIZON_BARS
+from market import fetch, add_features
+from ai_engine import FEATURES, _label_direction
+
+TF=("5m","15m","1h")
+DIRS=((1,"BUY"),(0,"SELL"))
+HORIZON={"5m":36,"15m":24,"1h":18}
+FULL=list(FEATURES)
+LEAN=[f for f in FULL if f not in {"ema9","ema20","ema50","ema200","macd_hist"}]
+PARAMS=dict(n_estimators=350,max_depth=4,learning_rate=.035,subsample=.85,colsample_bytree=.85,min_child_weight=6,reg_alpha=.15,reg_lambda=2.0,objective="binary:logistic",eval_metric="logloss",tree_method="hist",random_state=42,n_jobs=1)
+
+def contexts(symbol, tf, frame):
+    x=frame.copy().sort_index()
+    needed={"5m":("15m","1h"),"15m":("1h",),"1h":()}[tf]
+    for htf,prefix in (("15m","ctx15"),("1h","ctx1h")):
+        if htf not in needed:
+            x[prefix+"_trend"]=0.0; x[prefix+"_rsi"]=50.0
+            x[prefix+"_macd_hist"]=0.0; x[prefix+"_dist_ema20"]=0.0
+            continue
+        hraw=fetch(symbol,htf)
+        if len(hraw)>1: hraw=hraw.iloc[:-1].copy()
+        h=add_features(hraw).dropna()
+        trend=np.where((h.ema20>h.ema50)&(h.ema50>h.ema200),1,np.where((h.ema20<h.ema50)&(h.ema50<h.ema200),-1,0))
+        h[prefix+"_trend"]=trend; h[prefix+"_rsi"]=h.rsi
+        h[prefix+"_macd_hist"]=h.macd_hist; h[prefix+"_dist_ema20"]=h.dist_ema20
+        h=h[[prefix+"_trend",prefix+"_rsi",prefix+"_macd_hist",prefix+"_dist_ema20"]]
+        h.index=h.index+pd.Timedelta({"15m":"15min","1h":"1h"}[htf])
+        x=pd.merge_asof(x.sort_index(),h.sort_index(),left_index=True,right_index=True,direction="backward")
+    return x
+
+def labels_for(x,tf):
+    horizon=max(HORIZON[tf],max(1,int(SIGNAL_LABEL_HORIZON_BARS)))
+    return {d:_label_direction(x,d,horizon,rr=RR,divisor=DIVISOR,sl_atr_mult=SL_ATR_MULT,strategy="baseline",timeframe=tf) for d,_ in DIRS}
+
+def make_training(history, labels):
+    base=history[FEATURES[:-1]]
+    valid=base.notna().all(axis=1)
+    parts=[]
+    for d,_ in DIRS:
+        mask=valid & labels[d].notna()
+        if mask.any():
+            z=base.loc[mask].copy(); z["direction"]=d
+            z["_target"]=labels[d].loc[mask].astype(int).values; parts.append(z)
+    return pd.concat(parts).sort_index(kind="stable") if parts else None
+
+def fit(frame, features):
+    if frame is None or len(frame)<200 or frame._target.nunique()!=2: return None,"insufficient_rows_or_single_class"
+    counts=frame._target.value_counts()
+    if int(counts.min())<30: return None,"insufficient_class_count:"+str(int(counts.min()))
+    model=XGBClassifier(**PARAMS); model.fit(frame[features],frame._target)
+    return model,None
+
+def metrics(y,p):
+    y=np.asarray(y,dtype=int); p=np.clip(np.asarray(p,dtype=float),1e-7,1-1e-7)
+    if not len(y): return {"n":0}
+    base=float(y.mean()); b=float(brier_score_loss(y,p)); bb=float(brier_score_loss(y,np.full(len(y),base)))
+    both=len(np.unique(y))==2; pred=(p>=.5).astype(int)
+    return {"n":int(len(y)),"tp":int(y.sum()),"sl":int(len(y)-y.sum()),"tp_rate":base,
+      "auc":float(roc_auc_score(y,p)) if both else None,
+      "pr_auc":float(average_precision_score(y,p)) if both else None,
+      "brier":b,"baseline_brier":bb,"brier_skill":float(1-b/bb) if bb>0 else None,
+      "log_loss":float(log_loss(y,p,labels=[0,1])),"accuracy":float(accuracy_score(y,pred)),
+      "balanced_accuracy":float(balanced_accuracy_score(y,pred)) if both else None,
+      "mean_probability":float(p.mean())}
+
+def run(asset,symbol,tf,bars,folds,min_train):
+    print(f"\n[{asset} {tf}] fetching {bars} candles",flush=True)
+    raw=fetch(symbol,tf,period=bars); source=raw.attrs.get("market_data_source","unknown"); warning=raw.attrs.get("market_data_warning","")
+    if len(raw)>1: raw=raw.iloc[:-1].copy()
+    x=contexts(symbol,tf,add_features(raw)).replace([np.inf,-np.inf],np.nan)
+    yall=labels_for(x,tf); n=len(x)
+    if n<min_train+folds*100: raise RuntimeError(f"Only {n} completed bars; insufficient for requested folds")
+    first=max(min_train,int(n*.50)); block=(n-first)//folds
+    if block<100: raise RuntimeError(f"Test block too small: {block}")
+    rows=[]
+    for k in range(folds):
+        start=first+k*block; end=first+(k+1)*block if k<folds-1 else n
+        hist=x.iloc[:start].copy()
+        train=make_training(hist,labels_for(hist,tf))
+        test=x.iloc[start:end]; valid=test[FEATURES[:-1]].notna().all(axis=1)
+        for d,dname in DIRS:
+            yt=yall[d].reindex(test.index); mask=valid & yt.notna()
+            if not mask.any(): continue
+            xt=test.loc[mask,FEATURES[:-1]].copy(); xt["direction"]=d
+            truth=yt.loc[mask].astype(int).values
+            for name,features in (("production_full",FULL),("research_lean",LEAN)):
+                model,error=fit(train,features)
+                if error:
+                    rows.append({"asset":asset,"timeframe":tf,"fold":k+1,"direction":dname,"model":name,"error":error,"train_rows":len(train) if train is not None else 0})
+                    continue
+                p=model.predict_proba(xt[features])[:,1]; m=metrics(truth,p)
+                rows.append({"asset":asset,"timeframe":tf,"fold":k+1,"direction":dname,"model":name,"train_rows":len(train),"test_start":str(xt.index[0]),"test_end":str(xt.index[-1]),**m})
+                print(f" fold={k+1} {dname} {name} n={m['n']} AUC={m['auc']} BrierSkill={m['brier_skill']}",flush=True)
+    manifest={"asset":asset,"symbol":symbol,"timeframe":tf,"requested_bars":bars,"completed_bars":n,
+      "first_utc":x.index[0].isoformat(),"last_utc":x.index[-1].isoformat(),"source":source,
+      "source_warning":warning,"folds":folds,"test_block_bars":block}
+    return rows,manifest
+
+def summarize(rows):
+    valid=[r for r in rows if "error" not in r]; out=[]
+    keys=sorted({(r["asset"],r["timeframe"],r["direction"],r["model"]) for r in valid})
+    for key in keys:
+        g=[r for r in valid if (r["asset"],r["timeframe"],r["direction"],r["model"])==key]
+        total=sum(r["n"] for r in g); row=dict(zip(("asset","timeframe","direction","model"),key))
+        row.update(folds_scored=len(g),n=total,tp=sum(r["tp"] for r in g),sl=sum(r["sl"] for r in g))
+        row["tp_rate"]=row["tp"]/total if total else None
+        for metric in ("auc","pr_auc","brier","baseline_brier","brier_skill","log_loss","accuracy","balanced_accuracy","mean_probability"):
+            vals=[(r[metric],r["n"]) for r in g if r.get(metric) is not None]
+            row[metric]=sum(v*w for v,w in vals)/sum(w for _,w in vals) if vals else None
+        out.append(row)
+    return out
+
+def main():
+    p=argparse.ArgumentParser(description="Isolated BTC/Gold XGBoost walk-forward benchmark")
+    p.add_argument("--bars",type=int,default=5000); p.add_argument("--folds",type=int,default=5)
+    p.add_argument("--min-train-bars",type=int,default=1800)
+    p.add_argument("--assets",nargs="+",choices=("BTC","GOLD"),default=["BTC","GOLD"])
+    p.add_argument("--timeframes",nargs="+",choices=TF,default=list(TF))
+    p.add_argument("--out",default="research_output"); a=p.parse_args()
+    if a.bars<2500 or a.folds<2: p.error("--bars >=2500 and --folds >=2 required")
+    out=Path(a.out); out.mkdir(parents=True,exist_ok=True)
+    symbols={"BTC":BTC_DATA_SYMBOL,"GOLD":GOLD_DATA_SYMBOL}; rows=[]; manifests=[]; errors=[]
+    for asset in a.assets:
+        for tf in a.timeframes:
+            try:
+                r,m=run(asset,symbols[asset],tf,a.bars,a.folds,a.min_train); rows+=r; manifests.append(m)
+            except Exception as exc:
+                errors.append({"asset":asset,"timeframe":tf,"error":f"{type(exc).__name__}: {exc}"})
+                print(f"ERROR {asset} {tf}: {type(exc).__name__}: {exc}",flush=True)
+    summary=summarize(rows)
+    manifest={"run_utc":datetime.now(timezone.utc).isoformat(),"method":"expanding chronological walk-forward",
+      "train_cutoff":"strictly before each test block; unresolved future-label horizon excluded automatically",
+      "test_blocks":"contiguous and non-overlapping","labels":"production baseline entry/SL/TP geometry; unresolved rows excluded; ambiguous same-candle outcome is conservative SL",
+      "models":{"production_full":"production XGBoost hyperparameters and all production features",
+        "research_lean":"same model/labels excluding raw EMA levels and MACD histogram"},
+      "limitations":"OHLC simulations, not broker fills; no spread/slippage/fees; AUC is ranking, Brier skill measures calibration vs constant base rate",
+      "database_access":False,"bot_write_access":False,"data":manifests,"errors":errors}
+    (out/"run_manifest.json").write_text(json.dumps(manifest,indent=2),encoding="utf-8")
+    pd.DataFrame(rows).to_csv(out/"fold_metrics.csv",index=False)
+    pd.DataFrame(summary).to_csv(out/"summary.csv",index=False)
+    print("\nSUMMARY\n",pd.DataFrame(summary).to_string(index=False) if summary else "No scored folds.")
+    print("Output:",out.resolve(),"Errors:",len(errors))
+    if errors: raise SystemExit(2)
+
+if __name__=="__main__": main()
