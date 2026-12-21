@@ -46,7 +46,7 @@ jobs:
             --assets BTC GOLD \
             --timeframes 5m 15m 1h \
             --bars 20000 \
-            --folds 5 \
+            --folds 3 \
             --out research_output/event_level_comparison
       - name: Upload event-level outputs
         if: always()
