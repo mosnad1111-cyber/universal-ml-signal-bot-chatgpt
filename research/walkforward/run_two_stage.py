@@ -101,15 +101,16 @@ def main():
        scored=[]
        for r in v[v.activated==1].itertuples(index=False):
         surv=1.;tp=0.;sl=0.;snap={}
-        for k in range(1,min(int(r.duration),MAX_H)+1):
+        for k in range(1,MAX_H+1):
          z={f:getattr(r,f) for f in FEATS};z.update({"direction":r.direction,"elapsed":k/MAX_H})
          pr=s2.predict_proba(pd.DataFrame([z])[FEATS+["direction","elapsed"]])[0]
          tp+=surv*pr[1];sl+=surv*pr[2];surv*=pr[0]
          if k in (48,96,144):snap[k]=(tp,sl,surv)
         for h,(pt,ps,pu) in snap.items():
-         if r.censored and int(r.duration)<h:continue
-         actual=0 if r.censored else (int(r.event) if int(r.duration)<=h else -1)
-         if actual<0:continue
+         # At horizon h, events that happened earlier remain absorbing outcomes.
+         # A sample censored before h is excluded; otherwise it is unresolved at h.
+         if bool(r.censored) and int(r.duration)<h:continue
+         actual=(0 if bool(r.censored) or int(r.duration)>h else int(r.event))
          scored.append({"h":h,"actual":actual,"p":[pu,pt,ps]})
        metrics=[]
        for h in (48,96,144):
