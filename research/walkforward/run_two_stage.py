@@ -69,13 +69,13 @@ def main():
     raw=fetch(symbols[asset],tf,period=a.bars);source=raw.attrs.get("market_data_source","unknown")
     if len(raw)>1:raw=raw.iloc[:-1].copy()
     x=contexts(symbols[asset],tf,add_features(raw)).replace([np.inf,-np.inf],np.nan)
-    valid=x[FEATS[:-1]].notna().all(axis=1).to_numpy(); examples=[]
+    valid=x[FEATS].notna().all(axis=1).to_numpy(); examples=[]
     for d,name in DIRS:
      for i in range(a.min_train_bars,len(x)-MAX_H-ACT_H-2):
       if not valid[i]:continue
       g=geometry(x,i,d)
       if g is None:continue
-      z=outcome(x,i,d,g);z.update({f:x[f].iloc[i] for f in FEATS[:-1]})
+      z=outcome(x,i,d,g);z.update({f:x[f].iloc[i] for f in FEATS})
       z.update({"direction":d,"direction_name":name,"time":x.index[i]});examples.append(z)
     df=pd.DataFrame(examples).sort_values("bar_i").reset_index(drop=True)
     if df.empty:raise RuntimeError("no valid labeled candidates")
