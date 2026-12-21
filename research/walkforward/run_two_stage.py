@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Isolated two-stage activation and competing-risk research; no live-system access."""
+"""Isolated two-stage activation and competing-risk research; no live-system access.
+Corrected run command is validated in the research workflow."""
 import argparse, json, sys
 from pathlib import Path
 from datetime import datetime, timezone
