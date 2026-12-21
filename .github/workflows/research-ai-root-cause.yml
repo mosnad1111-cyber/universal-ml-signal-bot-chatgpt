@@ -13,7 +13,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: isolated-ai-root-cause-\${{ github.run_id }}
+  group: isolated-ai-root-cause-${{ github.run_id }}
   cancel-in-progress: false
 
 jobs:
@@ -51,7 +51,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ai-root-cause-\${{ github.run_id }}
+          name: ai-root-cause-${{ github.run_id }}
           path: |
             research_output/ai_root_cause/run_manifest.json
             research_output/ai_root_cause/model_diagnostic_folds.csv
