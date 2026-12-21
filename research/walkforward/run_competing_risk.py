@@ -178,7 +178,7 @@ def score_fold(asset,tf,fold,train_events,test_events,s1,s2):
 def main():
     ap=argparse.ArgumentParser()
     ap.add_argument("--bars",type=int,default=20000); ap.add_argument("--folds",type=int,default=5)
-    ap.add_argument("--stride",type=int,default=3); ap.add_argument("--assets",nargs="+",default=["BTC","GOLD"])
+    ap.add_argument("--stride",type=int,default=12); ap.add_argument("--assets",nargs="+",default=["BTC","GOLD"])
     ap.add_argument("--timeframes",nargs="+",default=["5m","15m","1h"])
     ap.add_argument("--out",default="research_output/competing_risk")
     a=ap.parse_args(); out=Path(a.out); out.mkdir(parents=True,exist_ok=True)
