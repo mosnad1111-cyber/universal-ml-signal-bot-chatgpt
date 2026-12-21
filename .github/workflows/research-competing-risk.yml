@@ -41,7 +41,7 @@ jobs:
             --timeframes 5m 15m 1h \
             --bars 20000 \
             --folds 5 \
-            --stride 3 \
+            --stride 12 \
             --out research_output/competing_risk
       - name: Upload survival research outputs
         if: always()
