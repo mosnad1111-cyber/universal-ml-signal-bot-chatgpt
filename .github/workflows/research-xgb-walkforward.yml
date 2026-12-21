@@ -7,6 +7,7 @@ on:
     paths:
       - '.github/workflows/research-xgb-walkforward.yml'
       - 'research/walkforward/run_xgb_walkforward.py'
+      - 'research/walkforward/run_two_stage.py'
       - 'ai_engine.py'
       - 'market.py'
       - 'config.py'
@@ -55,6 +56,18 @@ jobs:
             --min-train-bars 8000 \
             --out research_output
 
+      - name: Run two-stage activation and competing-risk experiment
+        env:
+          PYTHONUNBUFFERED: '1'
+        run: |
+          python research/walkforward/run_two_stage.py \\
+            --assets BTC GOLD \\
+            --timeframes 5m 15m 1h \\
+            --bars 20000 \\
+            --folds 5 \\
+            --min-train-bars 8000 \\
+            --out research_output/two_stage
+
       - name: Audit censored and ambiguous training labels
         env:
           PYTHONUNBUFFERED: '1'
@@ -77,5 +90,7 @@ jobs:
             research_output/permutation_importance.csv
             research_output/label_quality.csv
             research_output/label_quality_manifest.json
+            research_output/two_stage/two_stage_report.json
+            research_output/two_stage/two_stage_manifest.json
           if-no-files-found: warn
           retention-days: 30
