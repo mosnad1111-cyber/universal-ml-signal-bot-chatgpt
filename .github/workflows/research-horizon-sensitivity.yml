@@ -10,7 +10,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: isolated-horizon-sensitivity-\${{ github.run_id }}
+  group: isolated-horizon-sensitivity-${{ github.run_id }}
   cancel-in-progress: false
 jobs:
   horizon-sensitivity:
@@ -47,7 +47,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: horizon-sensitivity-\${{ github.run_id }}
+          name: horizon-sensitivity-${{ github.run_id }}
           path: |
             research_output/horizon_sensitivity/run_manifest.json
             research_output/horizon_sensitivity/horizon_sensitivity_folds.csv
