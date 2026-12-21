@@ -59,14 +59,7 @@ jobs:
       - name: Run two-stage activation and competing-risk experiment
         env:
           PYTHONUNBUFFERED: '1'
-        run: |
-          python research/walkforward/run_two_stage.py \\
-            --assets BTC GOLD \\
-            --timeframes 5m 15m 1h \\
-            --bars 20000 \\
-            --folds 5 \\
-            --min-train-bars 8000 \\
-            --out research_output/two_stage
+        run: python research/walkforward/run_two_stage.py --assets BTC GOLD --timeframes 5m 15m 1h --bars 20000 --folds 5 --min-train-bars 8000 --out research_output/two_stage
 
       - name: Audit censored and ambiguous training labels
         env:
