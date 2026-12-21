@@ -27,9 +27,10 @@ def make_rows(x,labels,start,end,horizon):
             z["_target"]=y.loc[z.index].astype(int).to_numpy()
             rows.append(z)
     return pd.concat(rows).sort_index(kind="stable") if rows else pd.DataFrame()
-def nonoverlap(frame,gap):
+def nonoverlap(frame,gap,full_index):
     if frame.empty: return frame
-    times=sorted(pd.Timestamp(t) for t in frame.index.unique()); positions={t:i for i,t in enumerate(times)}
+    # Count spacing on the complete candle index, not only eligible labeled rows.
+    positions={pd.Timestamp(t):i for i,t in enumerate(full_index)}
     keep=set()
     for d,_ in DIRS:
         part=frame[frame.direction==d].sort_index(kind="stable"); last=-10**12
@@ -47,7 +48,7 @@ def training_rows(hist,horizon,gap,tf):
             z=hist.loc[m,FEATURES[:-1]].copy(); z["direction"]=d
             z["_target"]=labels[d].loc[z.index].astype(int).to_numpy(); parts.append(z)
     frame=pd.concat(parts).sort_index(kind="stable") if parts else pd.DataFrame()
-    return nonoverlap(frame,gap)
+    return nonoverlap(frame,gap,hist.index)
 def main():
     p=argparse.ArgumentParser(); p.add_argument("--bars",type=int,default=20000); p.add_argument("--folds",type=int,default=5)
     p.add_argument("--min-train-bars",type=int,default=8000)
@@ -71,7 +72,7 @@ def main():
          for fold in range(a.folds):
           start=first+fold*block; end=first+(fold+1)*block if fold<a.folds-1 else n
           train=training_rows(x.iloc[:start].copy(),horizon,gap,tf)
-          test=nonoverlap(make_rows(x,labels,start,end,horizon),gap)
+          test=nonoverlap(make_rows(x,labels,start,end,horizon),gap,x.index)
           if train.empty or test.empty:
            rows.append({"asset":asset,"timeframe":tf,"horizon":horizon,"fold":fold+1,"model":"none","direction":"ALL","train_n":len(train),"test_n":len(test),"skip":"empty_after_maturity_and_nonoverlap"})
            continue
