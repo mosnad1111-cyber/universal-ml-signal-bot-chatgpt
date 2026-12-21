@@ -6,6 +6,12 @@ on:
     paths:
       - '.github/workflows/research-competing-risk.yml'
       - 'research/walkforward/run_competing_risk.py'
+  pull_request:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/research-competing-risk.yml'
+      - 'research/walkforward/run_competing_risk.py'
   workflow_dispatch:
 permissions:
   contents: read
