@@ -50,9 +50,9 @@ def spaced_training(x,labels,start,gap):
         z["_bar"]=np.arange(start)[0:0] if False else x.index.get_indexer(z.index)
         z=z.sort_values("_bar")
         chosen=[];last=-10**12
-        for row in z.itertuples():
-            if int(row._bar)>=last+gap:
-                chosen.append(row.Index);last=int(row._bar)
+        for idx,bar in zip(z.index,z["_bar"].to_numpy(dtype=int)):
+            if int(bar)>=last+gap:
+                chosen.append(idx);last=int(bar)
         if chosen:parts.append(z.loc[chosen])
     return pd.concat(parts).sort_index(kind="stable") if parts else pd.DataFrame()
 
@@ -82,9 +82,9 @@ def choose_spaced(frame,threshold,last_bar):
     one=frame.sort_values(["bar_i","probability"],ascending=[True,False],kind="stable").drop_duplicates("bar_i")
     if threshold is not None:one=one[one.probability>=threshold]
     selected=[]
-    for r in one.sort_values("bar_i").itertuples(index=False):
-        if int(r.bar_i)>=last_bar+GAP:
-            selected.append(r._asdict());last_bar=int(r.bar_i)
+    for r in one.sort_values("bar_i").to_dict("records"):
+        if int(r["bar_i"])>=last_bar+GAP:
+            selected.append(r);last_bar=int(r["bar_i"])
     return selected,last_bar
 
 def max_drawdown(values):
