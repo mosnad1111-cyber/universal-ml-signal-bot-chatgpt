@@ -13,7 +13,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: isolated-costed-nonoverlap-dec2026
+  group: isolated-costed-nonoverlap-${{ github.run_id }}
   cancel-in-progress: false
 
 jobs:
