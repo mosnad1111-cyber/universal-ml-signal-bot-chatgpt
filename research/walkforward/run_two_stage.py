@@ -21,6 +21,15 @@ BINARY=dict(n_estimators=240,max_depth=3,learning_rate=.04,subsample=.85,colsamp
  tree_method="hist",random_state=42,n_jobs=1)
 MULTI={**BINARY,"objective":"multi:softprob","num_class":3,"eval_metric":"mlogloss"}
 
+def calibration_bins(y, p, bins=10):
+ y=np.asarray(y,dtype=int); p=np.asarray(p,dtype=float)
+ edges=np.linspace(0.0,1.0,bins+1); out=[]
+ for i in range(bins):
+  mask=(p>=edges[i]) & ((p<edges[i+1]) if i<bins-1 else (p<=edges[i+1]))
+  if mask.any(): out.append({"lo":float(edges[i]),"hi":float(edges[i+1]),"n":int(mask.sum()),
+   "mean_probability":float(p[mask].mean()),"observed_rate":float(y[mask].mean())})
+ return out
+
 def geometry(x,i,d):
  c=float(x.Close.iloc[i]); a=float(x.atr.iloc[i]); hi=float(x.high20.iloc[i]); lo=float(x.low20.iloc[i])
  if not np.isfinite([c,a,hi,lo]).all() or a<=0:return None
@@ -94,7 +103,8 @@ def main():
       stage1={"n":len(v),"activation_rate":float(y1.mean()),
        "auc":float(roc_auc_score(y1,p1)) if len(np.unique(y1))==2 else None,
        "brier":float(b),"brier_skill":float(1-b/bb) if bb else None,
-       "log_loss":float(log_loss(y1,p1,labels=[0,1]))}
+       "log_loss":float(log_loss(y1,p1,labels=[0,1])),
+       "calibration_bins":calibration_bins(y1,p1)}
       hr=hazard_expand(q)
       if len(hr)<1000 or hr.event.nunique()<3:
        stage2={"error":"insufficient_competing_risk_rows","hazard_rows":len(hr)}
@@ -119,6 +129,8 @@ def main():
         sl_cum=np.cumsum(surv_before*pred[:,:,2],axis=1)
         unresolved=np.cumprod(cont,axis=1)
         va_rows=list(va.itertuples(index=False))
+        train_va=q[q.activated==1].reset_index(drop=True)
+        train_rows=list(train_va.itertuples(index=False))
         for h in (48,96,144):
          keep=np.array([not (bool(r.censored) and int(r.duration)<h) for r in va_rows])
          if not keep.any():continue
@@ -126,9 +138,23 @@ def main():
                           for r in va_rows],dtype=int)[keep]
          pp=np.column_stack([unresolved[:,h-1],tp_cum[:,h-1],sl_cum[:,h-1]])[keep]
          yy=np.eye(3)[actual]
+         tr_keep=np.array([not (bool(r.censored) and int(r.duration)<h) for r in train_rows])
+         tr_actual=np.array([0 if bool(r.censored) or int(r.duration)>h else int(r.event)
+                             for r in train_rows],dtype=int)[tr_keep]
+         train_prior=np.bincount(tr_actual,minlength=3).astype(float)
+         train_prior=train_prior/train_prior.sum()
+         model_brier=float(np.mean(np.sum((pp-yy)**2,axis=1)))
+         train_null=float(np.mean(np.sum((train_prior[None,:]-yy)**2,axis=1)))
+         class_cal={}
+         for cls,label in enumerate(("unresolved","tp","sl")):
+          class_cal[label]=calibration_bins((actual==cls).astype(int),pp[:,cls])
          metrics.append({"horizon":h,"n":int(keep.sum()),"tp":int((actual==1).sum()),
           "sl":int((actual==2).sum()),"unresolved":int((actual==0).sum()),
-          "multiclass_brier":float(np.mean(np.sum((pp-yy)**2,axis=1)))})
+          "multiclass_brier":model_brier,"train_prior":train_prior.tolist(),
+          "train_baseline_brier":train_null,
+          "brier_skill_vs_train_prior":float(1-model_brier/train_null) if train_null else None,
+          "multiclass_log_loss":float(log_loss(actual,pp,labels=[0,1,2])),
+          "class_calibration_bins":class_cal})
        stage2={"hazard_train_rows":len(hr),"time_dependent_metrics":metrics}
 
       reports.append({"asset":asset,"timeframe":tf,"fold":fold+1,"direction":name,
