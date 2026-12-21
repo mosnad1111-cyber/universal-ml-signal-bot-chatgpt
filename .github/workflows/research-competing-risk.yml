@@ -1,0 +1,56 @@
+name: Isolated Competing Risk Survival Test
+on:
+  push:
+    branches:
+      - research/isolated-xgb-walkforward-dec2026
+    paths:
+      - '.github/workflows/research-competing-risk.yml'
+      - 'research/walkforward/run_competing_risk.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: isolated-competing-risk-${{ github.run_id }}
+  cancel-in-progress: false
+jobs:
+  competing-risk:
+    name: Activation and TP-SL hazard walk-forward
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - name: Checkout isolated research branch
+        uses: actions/checkout@v4
+        with:
+          ref: research/isolated-xgb-walkforward-dec2026
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install research dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+      - name: Run isolated competing-risk survival experiment
+        env:
+          PYTHONUNBUFFERED: '1'
+        run: |
+          python research/walkforward/run_competing_risk.py \
+            --assets BTC GOLD \
+            --timeframes 5m 15m 1h \
+            --bars 20000 \
+            --folds 5 \
+            --stride 3 \
+            --out research_output/competing_risk
+      - name: Upload survival research outputs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: competing-risk-survival-${{ github.run_id }}
+          path: |
+            research_output/competing_risk/run_manifest.json
+            research_output/competing_risk/competing_risk_metrics.csv
+            research_output/competing_risk/activation_metrics.csv
+          if-no-files-found: warn
+          retention-days: 30
