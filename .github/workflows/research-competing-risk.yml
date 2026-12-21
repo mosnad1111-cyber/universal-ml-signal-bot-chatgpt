@@ -5,13 +5,13 @@ on:
       - research/isolated-xgb-walkforward-dec2026
     paths:
       - '.github/workflows/research-competing-risk.yml'
-      - 'research/walkforward/run_competing_risk.py'
+      - 'research/walkforward/run_competing_risk_v2.py'
   pull_request:
     branches:
       - main
     paths:
       - '.github/workflows/research-competing-risk.yml'
-      - 'research/walkforward/run_competing_risk.py'
+      - 'research/walkforward/run_competing_risk_v2.py'
   workflow_dispatch:
 permissions:
   contents: read
@@ -42,7 +42,7 @@ jobs:
         env:
           PYTHONUNBUFFERED: '1'
         run: |
-          python research/walkforward/run_competing_risk.py \
+          python research/walkforward/run_competing_risk_v2.py \
             --assets BTC GOLD \
             --timeframes 5m 15m 1h \
             --bars 20000 \
