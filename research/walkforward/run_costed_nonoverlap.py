@@ -37,8 +37,8 @@ def setup_geometry(x,i,d):
     if not np.isfinite(risk) or risk<=0 or risk/a<.55 or risk/a>3:return None
     return entry,float(risk)
 
-def spaced_training(x,labels,start,gap):
-    base=x.iloc[:start][FEATURES[:-1]]
+def spaced_training(hist,labels,gap):
+    base=hist[FEATURES[:-1]]
     valid=base.notna().all(axis=1)
     parts=[]
     for d,_ in DIRS:
@@ -47,7 +47,7 @@ def spaced_training(x,labels,start,gap):
         z=base.loc[mask].copy()
         if z.empty:continue
         z["direction"]=d;z["_target"]=y.loc[mask].astype(int).to_numpy()
-        z["_bar"]=np.arange(start)[0:0] if False else x.index.get_indexer(z.index)
+        z["_bar"]=hist.index.get_indexer(z.index)
         z=z.sort_values("_bar")
         chosen=[];last=-10**12
         for idx,bar in zip(z.index,z["_bar"].to_numpy(dtype=int)):
@@ -126,7 +126,12 @@ def main():
         if block<100:raise RuntimeError("test block too small")
         for fold in range(a.folds):
          start=first+fold*block;end=first+(fold+1)*block if fold<a.folds-1 else n
-         train=spaced_training(x,labels,start,GAP)
+         # Recompute labels on history ending at the fold boundary. This purges
+         # any training outcome whose observation horizon would cross into test.
+         hist=x.iloc[:start].copy()
+         train_labels={d:_label_direction(hist,d,h,rr=RR,divisor=DIVISOR,
+             sl_atr_mult=SL_ATR_MULT,strategy="baseline",timeframe=tf) for d,_ in DIRS}
+         train=spaced_training(hist,train_labels,GAP)
          if len(train)<200 or train["_target"].nunique()<2 or train["_target"].value_counts().min()<30:
           raise RuntimeError(f"insufficient spaced training rows fold={fold+1} n={len(train)}")
          model=XGBClassifier(**PARAMS)
