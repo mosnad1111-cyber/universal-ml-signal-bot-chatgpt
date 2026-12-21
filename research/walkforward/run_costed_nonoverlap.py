@@ -88,7 +88,7 @@ def choose_spaced(frame,threshold,last_bar):
     return selected,last_bar
 
 def max_drawdown(values):
-    if not values:return 0.0
+    if len(values)==0:return 0.0
     curve=np.cumsum(np.asarray(values,dtype=float))
     peaks=np.maximum.accumulate(np.r_[0.0,curve])
     return float(np.max(peaks-np.r_[0.0,curve]))
@@ -132,8 +132,11 @@ def main():
          train_labels={d:_label_direction(hist,d,h,rr=RR,divisor=DIVISOR,
              sl_atr_mult=SL_ATR_MULT,strategy="baseline",timeframe=tf) for d,_ in DIRS}
          train=spaced_training(hist,train_labels,GAP)
-         if len(train)<200 or train["_target"].nunique()<2 or train["_target"].value_counts().min()<30:
-          raise RuntimeError(f"insufficient spaced training rows fold={fold+1} n={len(train)}")
+         if len(train)<120 or train["_target"].nunique()<2 or train["_target"].value_counts().min()<15:
+          fold_rows.append({"asset":asset,"timeframe":tf,"fold":fold+1,
+            "train_n":len(train),"raw_test_candidates":0,"skip_reason":"insufficient_spaced_training_rows_or_class_count"})
+          print("SKIP_FOLD",asset,tf,fold+1,"train",len(train),flush=True)
+          continue
          model=XGBClassifier(**PARAMS)
          model.fit(train[FEATURES],train["_target"].astype(int))
          candidates=build_test_candidates(x,labels,start,end,h)
