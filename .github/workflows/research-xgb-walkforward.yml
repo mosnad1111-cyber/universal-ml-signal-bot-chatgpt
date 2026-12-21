@@ -1,0 +1,89 @@
+name: Isolated XGBoost Walk-Forward Research # trigger corrected two-stage feature set
+
+on:
+  push:
+    branches:
+      - research/isolated-xgb-walkforward-dec2026
+    paths:
+      - '.github/workflows/research-xgb-walkforward.yml'
+      - 'research/walkforward/run_xgb_walkforward.py'
+      - 'research/walkforward/run_two_stage.py'
+      - 'ai_engine.py'
+      - 'market.py'
+      - 'config.py'
+      - 'requirements.txt'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: isolated-xgb-extended-model-comparison-dec2026
+  cancel-in-progress: false
+
+jobs:
+  research:
+    name: Historical BTC and Gold walk-forward
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Checkout research branch
+        uses: actions/checkout@v4
+        with:
+          ref: research/isolated-xgb-walkforward-dec2026
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install research dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Run isolated chronological XGBoost test
+        env:
+          PYTHONUNBUFFERED: '1'
+        run: |
+          python research/walkforward/run_xgb_walkforward.py \
+            --assets BTC GOLD \
+            --timeframes 5m 15m 1h \
+            --bars 20000 \
+            --folds 5 \
+            --min-train-bars 8000 \
+            --out research_output
+
+      - name: Run two-stage activation and competing-risk experiment
+        env:
+          PYTHONUNBUFFERED: '1'
+        run: python research/walkforward/run_two_stage.py --assets BTC GOLD --timeframes 5m 15m 1h --bars 20000 --folds 5 --min-train-bars 8000 --out research_output/two_stage
+
+      - name: Audit censored and ambiguous training labels
+        env:
+          PYTHONUNBUFFERED: '1'
+        run: |
+          python research/walkforward/audit_label_quality.py \
+            --assets BTC GOLD \
+            --timeframes 5m 15m 1h \
+            --bars 20000 \
+            --out research_output/label_quality.csv
+
+      - name: Upload walk-forward and label-quality reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xgb-deep-diagnostics-${{ github.run_id }}
+          path: |
+            research_output/run_manifest.json
+            research_output/fold_metrics.csv
+            research_output/summary.csv
+            research_output/permutation_importance.csv
+            research_output/label_quality.csv
+            research_output/label_quality_manifest.json
+            research_output/two_stage/two_stage_report.json
+            research_output/two_stage/two_stage_manifest.json
+          if-no-files-found: warn
+          retention-days: 30

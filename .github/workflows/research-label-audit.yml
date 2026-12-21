@@ -1,0 +1,66 @@
+name: Isolated Label Quality Audit
+
+on:
+  push:
+    branches:
+      - research/isolated-xgb-walkforward-dec2026
+    paths:
+      - '.github/workflows/research-label-audit.yml'
+      - 'research/walkforward/audit_label_quality.py'
+      - 'research/walkforward/run_xgb_walkforward.py'
+      - 'ai_engine.py'
+      - 'market.py'
+      - 'config.py'
+      - 'requirements.txt'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: isolated-label-quality-audit
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    name: Audit BTC and Gold training labels
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout research branch
+        uses: actions/checkout@v4
+        with:
+          ref: research/isolated-xgb-walkforward-dec2026
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install research dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Run label quality audit
+        env:
+          PYTHONUNBUFFERED: '1'
+        run: |
+          python research/walkforward/audit_label_quality.py \
+            --assets BTC GOLD \
+            --timeframes 5m 15m 1h \
+            --bars 20000 \
+            --out research_output/label_quality.csv
+
+      - name: Upload label quality report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: label-quality-audit-${{ github.run_id }}
+          path: |
+            research_output/label_quality.csv
+            research_output/label_quality_manifest.json
+          if-no-files-found: warn
+          retention-days: 30

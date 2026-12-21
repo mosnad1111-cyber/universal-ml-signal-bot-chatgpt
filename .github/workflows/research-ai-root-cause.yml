@@ -1,0 +1,61 @@
+name: Isolated AI Root Cause Diagnostics
+
+on:
+  push:
+    branches:
+      - research/isolated-xgb-walkforward-dec2026
+    paths:
+      - '.github/workflows/research-ai-root-cause.yml'
+      - 'research/walkforward/run_ai_root_cause.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: isolated-ai-root-cause-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  diagnose:
+    name: Production-like AI and feature diagnostics
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout isolated research branch
+        uses: actions/checkout@v4
+        with:
+          ref: research/isolated-xgb-walkforward-dec2026
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install research dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+      - name: Run isolated AI root-cause diagnostics
+        env:
+          PYTHONUNBUFFERED: '1'
+        run: |
+          python research/walkforward/run_ai_root_cause.py \
+            --assets BTC GOLD \
+            --timeframes 5m 15m 1h \
+            --bars 20000 \
+            --folds 5 \
+            --min-train-bars 8000 \
+            --out research_output/ai_root_cause
+      - name: Upload isolated diagnostic outputs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ai-root-cause-${{ github.run_id }}
+          path: |
+            research_output/ai_root_cause/run_manifest.json
+            research_output/ai_root_cause/model_diagnostic_folds.csv
+            research_output/ai_root_cause/model_diagnostic_summary.csv
+            research_output/ai_root_cause/feature_quality_by_fold.csv
+          if-no-files-found: warn
+          retention-days: 30
