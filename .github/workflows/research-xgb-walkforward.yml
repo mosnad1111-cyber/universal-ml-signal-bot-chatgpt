@@ -1,4 +1,4 @@
-name: Isolated XGBoost Walk-Forward Research
+name: Isolated XGBoost Walk-Forward Research # trigger corrected two-stage feature set
 
 on:
   push:
