@@ -118,6 +118,8 @@ def metric_row(model_name,asset,tf,fold,train,test,features):
       log_loss=float(log_loss(y,p,labels=[0,1])),mean_probability=float(p.mean()),
       probability_gap=float(p.mean()-y.mean()))
     pred=te[["event_id","candidate_idx","direction_name","entry","risk","outcome"]].copy()
+    # Preserve dataset identity because event_id restarts for each asset/timeframe.
+    pred.insert(0,"timeframe",tf);pred.insert(0,"asset",asset)
     pred["model"]=model_name;pred["probability_tp"]=p
     return row,pred
 
