@@ -67,7 +67,7 @@ def main():
         n=len(x); first=max(a.min_train_bars,int(n*.50)); block=(n-first)//a.folds
         if block<400: raise RuntimeError(f"test block too small: {block}")
         for horizon in HORIZONS:
-         gap=max(48,horizon)
+         gap=max(49,horizon+1)
          labels={d:_label_direction(x,d,horizon,rr=RR,divisor=DIVISOR,sl_atr_mult=SL_ATR_MULT,strategy="baseline",timeframe=tf) for d,_ in DIRS}
          for fold in range(a.folds):
           start=first+fold*block; end=first+(fold+1)*block if fold<a.folds-1 else n
@@ -96,7 +96,7 @@ def main():
       if not good.empty:
        summary=good.groupby(["asset","timeframe","horizon","model","direction"],dropna=False).agg(folds=("fold","nunique"),n=("test_n","sum"),tp=("test_tp","sum"),sl=("test_sl","sum"),auc=("auc","mean"),pr_auc=("pr_auc","mean"),brier=("brier","mean"),brier_skill_train=("brier_skill_train","mean"),test_tp_rate=("test_tp_rate","mean"),train_tp_rate=("train_tp_rate","mean"),mean_probability=("mean_probability","mean"),probability_std=("probability_std","mean")).reset_index()
        summary.to_csv(out/"horizon_sensitivity_summary.csv",index=False)
-    manifest={"run_utc":datetime.now(timezone.utc).isoformat(),"purpose":"Test whether the current 48-bar ML label horizon mismatches eventual signal outcomes and whether longer horizons improve out-of-sample discrimination/calibration.","horizons_bars":list(HORIZONS),"geometry":"same production baseline entry/SL/TP geometry; RR/divisor/SL ATR parameters imported from research config","sampling":"greedy chronological non-overlap separately per direction; spacing=max(48,horizon) bars in training and test","validation":"expanding chronological folds; test labels fully mature before fold end; no random split or test-fold tuning","models":"production-like pooled XGBoost and exploratory drop-context ablation","database_access":False,"bot_write_access":False,"broker_access":False,"data":manifests,"errors":errors,"limitations":"OHLC shadow labels, not broker fills; horizons are observation windows, not live expiry; longer horizons reduce eligible samples; metrics are not profitability evidence."}
+    manifest={"run_utc":datetime.now(timezone.utc).isoformat(),"purpose":"Test whether the current 48-bar ML label horizon mismatches eventual signal outcomes and whether longer horizons improve out-of-sample discrimination/calibration.","horizons_bars":list(HORIZONS),"geometry":"same production baseline entry/SL/TP geometry; RR/divisor/SL ATR parameters imported from research config","sampling":"greedy chronological non-overlap separately per direction; spacing=max(49,horizon+1) bars in training and test","validation":"expanding chronological folds; test labels fully mature before fold end; no random split or test-fold tuning","models":"production-like pooled XGBoost and exploratory drop-context ablation","database_access":False,"bot_write_access":False,"broker_access":False,"data":manifests,"errors":errors,"limitations":"OHLC shadow labels, not broker fills; horizons are observation windows, not live expiry; longer horizons reduce eligible samples; metrics are not profitability evidence."}
     (out/"run_manifest.json").write_text(json.dumps(manifest,indent=2),encoding="utf-8")
     print("FINISHED rows",len(df),"errors",len(errors),flush=True)
     if errors: raise SystemExit(2)
