@@ -48,7 +48,9 @@ def training_rows(hist,horizon,gap,tf):
             z=hist.loc[m,FEATURES[:-1]].copy(); z["direction"]=d
             z["_target"]=labels[d].loc[z.index].astype(int).to_numpy(); parts.append(z)
     frame=pd.concat(parts).sort_index(kind="stable") if parts else pd.DataFrame()
-    return nonoverlap(frame,gap,hist.index)
+    # Match production training: retain every matured historical row. Only the
+    # held-out test signals are non-overlapping to avoid overstating test evidence.
+    return frame
 def main():
     p=argparse.ArgumentParser(); p.add_argument("--bars",type=int,default=20000); p.add_argument("--folds",type=int,default=5)
     p.add_argument("--min-train-bars",type=int,default=8000)
@@ -79,7 +81,7 @@ def main():
           for model_name,features in (("production_full",list(FEATURES)),("drop_context",[f for f in FEATURES if not f.startswith(("ctx15_","ctx1h_"))])):
            for d,name in DIRS:
             te=test[test.direction==d]; tr=train
-            if len(te)<10 or len(tr)<120 or tr._target.nunique()<2: continue
+            if len(te)<5 or len(tr)<120 or tr._target.nunique()<2: continue
             counts=tr._target.value_counts()
             if int(counts.min())<20: continue
             model=XGBClassifier(**PARAMS); model.fit(tr[features],tr._target.astype(int))
@@ -96,7 +98,7 @@ def main():
       if not good.empty:
        summary=good.groupby(["asset","timeframe","horizon","model","direction"],dropna=False).agg(folds=("fold","nunique"),n=("test_n","sum"),tp=("test_tp","sum"),sl=("test_sl","sum"),auc=("auc","mean"),pr_auc=("pr_auc","mean"),brier=("brier","mean"),brier_skill_train=("brier_skill_train","mean"),test_tp_rate=("test_tp_rate","mean"),train_tp_rate=("train_tp_rate","mean"),mean_probability=("mean_probability","mean"),probability_std=("probability_std","mean")).reset_index()
        summary.to_csv(out/"horizon_sensitivity_summary.csv",index=False)
-    manifest={"run_utc":datetime.now(timezone.utc).isoformat(),"purpose":"Test whether the current 48-bar ML label horizon mismatches eventual signal outcomes and whether longer horizons improve out-of-sample discrimination/calibration.","horizons_bars":list(HORIZONS),"geometry":"same production baseline entry/SL/TP geometry; RR/divisor/SL ATR parameters imported from research config","sampling":"greedy chronological non-overlap separately per direction; spacing=max(49,horizon+1) bars in training and test","validation":"expanding chronological folds; test labels fully mature before fold end; no random split or test-fold tuning","models":"production-like pooled XGBoost and exploratory drop-context ablation","database_access":False,"bot_write_access":False,"broker_access":False,"data":manifests,"errors":errors,"limitations":"OHLC shadow labels, not broker fills; horizons are observation windows, not live expiry; longer horizons reduce eligible samples; metrics are not profitability evidence."}
+    manifest={"run_utc":datetime.now(timezone.utc).isoformat(),"purpose":"Test whether the current 48-bar ML label horizon mismatches eventual signal outcomes and whether longer horizons improve out-of-sample discrimination/calibration.","horizons_bars":list(HORIZONS),"geometry":"same production baseline entry/SL/TP geometry; RR/divisor/SL ATR parameters imported from research config","sampling":"training retains all matured rows to match production; test signals are greedily non-overlapping per direction with spacing=max(49,horizon+1) full candles","validation":"expanding chronological folds; test labels fully mature before fold end; no random split or test-fold tuning","models":"production-like pooled XGBoost and exploratory drop-context ablation","database_access":False,"bot_write_access":False,"broker_access":False,"data":manifests,"errors":errors,"limitations":"OHLC shadow labels, not broker fills; horizons are observation windows, not live expiry; longer horizons reduce eligible samples; metrics are not profitability evidence."}
     (out/"run_manifest.json").write_text(json.dumps(manifest,indent=2),encoding="utf-8")
     print("FINISHED rows",len(df),"errors",len(errors),flush=True)
     if errors: raise SystemExit(2)
