@@ -33,6 +33,7 @@ FEATURE_SETS={
     "no_context": [f for f in FULL if not f.startswith(("ctx15_","ctx1h_"))],
     "no_candle_shape": [f for f in FULL if f not in {"body","upper_wick","lower_wick"}],
     "no_volatility": [f for f in FULL if f not in {"atr_pct","atr_rank"}],
+    "no_volume": [f for f in FULL if f != "vol_ratio"],
     "no_momentum_macd": [f for f in FULL if f not in {"ret1","ret3","ret6","macd","macd_signal","macd_hist"}],
 }
 PARAMS=dict(n_estimators=350,max_depth=4,learning_rate=.035,subsample=.85,colsample_bytree=.85,min_child_weight=6,reg_alpha=.15,reg_lambda=2.0,objective="binary:logistic",eval_metric="logloss",tree_method="hist",random_state=42,n_jobs=1)
@@ -283,6 +284,7 @@ def main():
         "no_context":"XGBoost with ctx15/ctx1h features removed",
         "no_candle_shape":"XGBoost with body and wick features removed",
         "no_volatility":"XGBoost with ATR pct/rank features removed",
+        "no_volume":"XGBoost with vol_ratio removed; important for Gold because its volume field is a constant proxy",
         "no_momentum_macd":"XGBoost with returns and MACD-family features removed",
         "hist_gradient_boosting_full":"scikit-learn HistGradientBoosting with full production feature set; alternative algorithm benchmark",
         "xgb_balanced":"XGBoost with scale_pos_weight computed only from each fold's training labels",
