@@ -10,7 +10,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: isolated-post-activation-management-\${{ github.run_id }}
+  group: isolated-post-activation-management
   cancel-in-progress: false
 jobs:
   management:
@@ -45,10 +45,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: post-activation-management-\${{ github.run_id }}
-          path: |
-            research_output/post_activation_management/run_manifest.json
-            research_output/post_activation_management/management_summary.csv
-            research_output/post_activation_management/management_trade_results.csv
-          if-no-files-found: warn
+          name: post-activation-management
+          path: research_output/post_activation_management/
+          if-no-files-found: error
           retention-days: 30
