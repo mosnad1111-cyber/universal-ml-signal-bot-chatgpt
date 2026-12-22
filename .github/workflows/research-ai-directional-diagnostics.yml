@@ -1,0 +1,91 @@
+name: Isolated AI Directional Diagnostics 2026-12-22
+
+on:
+  push:
+    branches:
+      - research/ai-directional-diagnostics-20261222
+    paths:
+      - '.github/workflows/research-ai-directional-diagnostics.yml'
+      - 'research/walkforward/run_xgb_walkforward.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: isolated-ai-directional-diagnostics-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  research:
+    name: Directional model and feature ablations
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Checkout isolated research branch
+        uses: actions/checkout@v4
+        with:
+          ref: research/ai-directional-diagnostics-20261222
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install research dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Run five-fold directional XGBoost walk-forward
+        env:
+          PYTHONUNBUFFERED: '1'
+        run: |
+          python research/walkforward/run_xgb_walkforward.py \
+            --assets BTC GOLD \
+            --timeframes 5m 15m 1h \
+            --bars 20000 \
+            --folds 5 \
+            --min-train-bars 8000 \
+            --out research_output
+
+      - name: Run independent activation-state experiment
+        env:
+          PYTHONUNBUFFERED: '1'
+        run: |
+          python research/walkforward/run_two_stage.py \
+            --assets BTC GOLD \
+            --timeframes 5m 15m 1h \
+            --bars 20000 \
+            --folds 5 \
+            --min-train-bars 8000 \
+            --out research_output/two_stage
+
+      - name: Audit label quality and censoring
+        env:
+          PYTHONUNBUFFERED: '1'
+        run: |
+          python research/walkforward/audit_label_quality.py \
+            --assets BTC GOLD \
+            --timeframes 5m 15m 1h \
+            --bars 20000 \
+            --out research_output/label_quality.csv
+
+      - name: Upload isolated research outputs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ai-directional-diagnostics-${{ github.run_id }}
+          path: |
+            research_output/run_manifest.json
+            research_output/fold_metrics.csv
+            research_output/summary.csv
+            research_output/permutation_importance.csv
+            research_output/label_quality.csv
+            research_output/label_quality_manifest.json
+            research_output/two_stage/two_stage_report.json
+            research_output/two_stage/two_stage_manifest.json
+          if-no-files-found: warn
+          retention-days: 30
