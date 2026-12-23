@@ -200,6 +200,18 @@ def calibrate(raw_p,y):
     return cal
 
 
+def score_binary(y,p,train_rate):
+    y=np.asarray(y,dtype=int); p=np.clip(np.asarray(p,float),1e-6,1-1e-6)
+    base=np.full(len(y),float(train_rate))
+    brier=float(brier_score_loss(y,p)); bb=float(brier_score_loss(y,base))
+    return {"n":int(len(y)),"positive_rate":float(y.mean()),
+      "auc":float(roc_auc_score(y,p)) if len(np.unique(y))==2 else None,
+      "pr_auc":float(average_precision_score(y,p)) if len(np.unique(y))==2 else None,
+      "brier":brier,"brier_skill":float(1-brier/bb) if bb>0 else None,
+      "log_loss":float(log_loss(y,p,labels=[0,1])),
+      "mean_probability":float(p.mean())}
+
+
 def score_fold(y,p,train_rate,cost_r):
     y=np.asarray(y,dtype=int); p=np.clip(np.asarray(p,float),1e-6,1-1e-6)
     base=np.full(len(y),float(train_rate))
@@ -264,11 +276,13 @@ def run_one(asset,tf,bars,folds,out):
     # Only TP/SL-resolved events train the conditional second-stage classifier.
     matured=df[df.outcome.isin(["TP","SL"])].copy()
     if len(matured)<200: raise RuntimeError(f"Too few matured TP/SL events: {len(matured)}")
-    feat_names=list(matured.iloc[0].features.keys())
-    Xfull=pd.DataFrame(matured.features.tolist(),index=matured.index)[feat_names].replace([np.inf,-np.inf],np.nan)
-    Xfull=Xfull.fillna(Xfull.median(numeric_only=True)).fillna(0.0)
-    base_names=[f for f in BASE_FEATURES if f in Xfull.columns and not (asset=="GOLD" and f=="vol_ratio")]+["direction"]
-    repair_extras=[f for f in ("taker_buy_ratio","trade_count_log","quote_volume_log","spread_atr") if f in Xfull.columns]
+    feat_names=list(df.iloc[0].features.keys())
+    Xevents=pd.DataFrame(df.features.tolist(),index=df.index)[feat_names].replace([np.inf,-np.inf],np.nan)
+    Xfull=Xevents.loc[matured.index]
+    # Do not impute using the full history: XGBoost handles NaNs natively.
+    # This avoids leaking future feature distributions into earlier folds.
+    base_names=[f for f in BASE_FEATURES if f in Xevents.columns and not (asset=="GOLD" and f=="vol_ratio")]+["direction"]
+    repair_extras=[f for f in ("taker_buy_ratio","trade_count_log","quote_volume_log","spread_atr") if f in Xevents.columns]
     feature_sets={"production_feature_baseline":base_names,
                   "repaired_market_features":base_names+repair_extras}
     y=(matured.outcome=="TP").astype(int)
@@ -282,6 +296,42 @@ def run_one(asset,tf,bars,folds,out):
         train=matured[(matured.signal_index<start)&(matured.resolved<start)]
         test=matured[(matured.signal_index>=start)&(matured.signal_index<end)]
         if len(train)<200 or len(test)<30: continue
+        # Stage 1: probability of Entry activation within a declared horizon.
+        # A miss after 48/96 bars is a horizon-specific negative, not a permanent
+        # no-entry claim; incomplete windows remain censored and are excluded.
+        for horizon in (48,96):
+            label_col="entry_within_"+str(horizon)
+            eligible=df[df[label_col].notna()].copy()
+            train_entry=eligible[(eligible.signal_index<start)&
+                                 ((eligible.signal_index+horizon)<start)]
+            test_entry=eligible[(eligible.signal_index>=start)&(eligible.signal_index<end)]
+            if len(train_entry)<200 or len(test_entry)<30: continue
+            cut_entry=int(len(train_entry)*.80)
+            tr_entry=train_entry.iloc[:cut_entry]; cal_entry=train_entry.iloc[cut_entry:]
+            if len(tr_entry)<120 or len(cal_entry)<40: continue
+            for entry_model_name,entry_feature_names in feature_sets.items():
+                Xe=Xevents[entry_feature_names]
+                me=fit_model(Xe.loc[tr_entry.index],tr_entry[label_col].astype(int))
+                if me is None: continue
+                pc=me.predict_proba(Xe.loc[cal_entry.index])[:,1]
+                ce=calibrate(pc,cal_entry[label_col].astype(int))
+                raw_p=me.predict_proba(Xe.loc[test_entry.index])[:,1]
+                clipped=np.clip(raw_p,1e-5,1-1e-5)
+                cal_p=ce.predict_proba(np.log(clipped/(1-clipped)).reshape(-1,1))[:,1] if ce else raw_p
+                for calibration_name,probabilities in (("raw",raw_p),("platt",cal_p)):
+                    fold_rows.append({"asset":asset,"timeframe":tf,"fold":k+1,
+                        "model":entry_model_name,"task":"entry_within_"+str(horizon),
+                        "calibration":calibration_name,"feature_count":len(entry_feature_names),
+                        "train_n":len(tr_entry),"calibration_n":len(cal_entry),
+                        "test_n":len(test_entry),"cost_r":None,
+                        **score_binary(test_entry[label_col].astype(int),
+                                       probabilities,float(tr_entry[label_col].mean()))})
+                for eid,truth,pr,pcal in zip(test_entry.event_id,test_entry[label_col],raw_p,cal_p):
+                    pred_rows.append({"task":"entry_within_"+str(horizon),"event_id":eid,
+                        "asset":asset,"timeframe":tf,"fold":k+1,"model":entry_model_name,
+                        "truth":int(truth),"probability_raw":float(pr),
+                        "probability_calibrated":float(pcal)})
+        # Stage 2: conditional TP-vs-SL after Entry activation.
         # Chronological train/calibration split. Calibration never sees OOS test.
         cut=int(len(train)*.80)
         tr=train.iloc[:cut]; cal=train.iloc[cut:]
@@ -306,7 +356,7 @@ def run_one(asset,tf,bars,folds,out):
                                       "train_n":len(tr),"calibration_n":len(cal),"test_n":len(test),
                                       "cost_r":cost,**metrics})
             for eid,pr,pcal,outcome in zip(test.event_id,raw_test,calibrated,test.outcome):
-                pred_rows.append({"event_id":eid,"asset":asset,"timeframe":tf,"fold":k+1,
+                pred_rows.append({"task":"tp_vs_sl","event_id":eid,"asset":asset,"timeframe":tf,"fold":k+1,
                                   "model":model_name,"outcome":outcome,"probability_raw":float(pr),
                                   "probability_calibrated":float(pcal)})
     audit={"asset":asset,"timeframe":tf,"bars":len(x),"candidate_events":len(df),
