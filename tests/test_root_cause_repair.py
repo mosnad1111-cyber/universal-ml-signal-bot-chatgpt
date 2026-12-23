@@ -73,4 +73,4 @@ def test_range_touch_index_finds_first_barrier_candle():
         high=np.array([100.0,103.0,106.0,107.0]),
         low=np.array([99.0,100.0,100.5,98.0]),
     )
-    assert index.first_barrier(99.0,105.0,"BUY",1)==1
+    assert index.first_barrier(99.0,105.0,"BUY",1)==2
