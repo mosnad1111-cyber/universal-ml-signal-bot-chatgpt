@@ -115,7 +115,41 @@ def _touch(high,low,price):
     return low <= price <= high
 
 
-def resolve_event(event, x, asset):
+class RangeTouchIndex:
+    """Segment tree for first future candle touching an entry or either barrier."""
+    def __init__(self, high, low):
+        self.high=np.asarray(high,dtype=float); self.low=np.asarray(low,dtype=float)
+        self.n=len(self.high); self.size=1
+        while self.size<self.n: self.size*=2
+        self.maxh=np.full(2*self.size,-np.inf); self.minl=np.full(2*self.size,np.inf)
+        self.maxh[self.size:self.size+self.n]=self.high
+        self.minl[self.size:self.size+self.n]=self.low
+        for k in range(self.size-1,0,-1):
+            self.maxh[k]=max(self.maxh[2*k],self.maxh[2*k+1])
+            self.minl[k]=min(self.minl[2*k],self.minl[2*k+1])
+
+    def first_touch(self, price, start):
+        def visit(node,left,right):
+            if right<=start or left>=self.n or self.minl[node]>price or self.maxh[node]<price: return None
+            if right-left==1: return left
+            mid=(left+right)//2
+            found=visit(node*2,left,mid)
+            return found if found is not None else visit(node*2+1,mid,right)
+        return visit(1,0,self.size) if start<self.n else None
+
+    def first_barrier(self, stop, target, direction, start):
+        buy=direction=="BUY"
+        def possible(node):
+            return (self.minl[node]<=stop or self.maxh[node]>=target) if buy else (self.maxh[node]>=stop or self.minl[node]<=target)
+        def visit(node,left,right):
+            if right<=start or left>=self.n or not possible(node): return None
+            if right-left==1: return left
+            mid=(left+right)//2
+            found=visit(node*2,left,mid)
+            return found if found is not None else visit(node*2+1,mid,right)
+        return visit(1,0,self.size) if start<self.n else None
+
+def resolve_event(event, x, asset, entry_index=None, exit_index=None):
     """Correct side-of-market lifecycle for gold; BTC historical spread is unavailable."""
     i=event["signal_index"]; direction=event["direction"]
     if asset=="GOLD":
@@ -129,24 +163,17 @@ def resolve_event(event, x, asset):
     entry,sl,tp=event["entry"],event["sl"],event["tp"]
     entry_h,entry_l=(ask_h,ask_l) if direction=="BUY" else (bid_h,bid_l)
     exit_h,exit_l=(bid_h,bid_l) if direction=="BUY" else (ask_h,ask_l)
-    activation=None
-    for j in range(i+1,len(x)):
-        if _touch(entry_h[j],entry_l[j],entry):
-            activation=j; break
-    if activation is None:
-        return {"activation":None,"resolved":None,"entry_status":"CENSORED_NO_ENTRY","outcome":None}
-    # Conservative ambiguous entry candle: any TP/SL touch is booked as SL.
+    if entry_index is None: entry_index=RangeTouchIndex(entry_h,entry_l)
+    if exit_index is None: exit_index=RangeTouchIndex(exit_h,exit_l)
+    activation=entry_index.first_touch(entry,i+1)
+    if activation is None: return {"activation":None,"resolved":None,"entry_status":"CENSORED_NO_ENTRY","outcome":None}
     hit_sl=(exit_l[activation]<=sl) if direction=="BUY" else (exit_h[activation]>=sl)
     hit_tp=(exit_h[activation]>=tp) if direction=="BUY" else (exit_l[activation]<=tp)
-    if hit_sl or hit_tp:
-        return {"activation":activation,"resolved":activation,"entry_status":"ACTIVATED","outcome":"SL"}
-    for j in range(activation+1,len(x)):
-        hit_sl=(exit_l[j]<=sl) if direction=="BUY" else (exit_h[j]>=sl)
-        hit_tp=(exit_h[j]>=tp) if direction=="BUY" else (exit_l[j]<=tp)
-        if hit_sl and hit_tp: return {"activation":activation,"resolved":j,"entry_status":"ACTIVATED","outcome":"SL"}
-        if hit_sl: return {"activation":activation,"resolved":j,"entry_status":"ACTIVATED","outcome":"SL"}
-        if hit_tp: return {"activation":activation,"resolved":j,"entry_status":"ACTIVATED","outcome":"TP"}
-    return {"activation":activation,"resolved":None,"entry_status":"ACTIVATED","outcome":"CENSORED_ACTIVE"}
+    if hit_sl or hit_tp: return {"activation":activation,"resolved":activation,"entry_status":"ACTIVATED","outcome":"SL"}
+    j=exit_index.first_barrier(sl,tp,direction,activation+1)
+    if j is None: return {"activation":activation,"resolved":None,"entry_status":"ACTIVATED","outcome":"CENSORED_ACTIVE"}
+    hit_sl=(exit_l[j]<=sl) if direction=="BUY" else (exit_h[j]>=sl)
+    return {"activation":activation,"resolved":j,"entry_status":"ACTIVATED","outcome":"SL" if hit_sl else "TP"}
 
 
 def fit_model(X,y):
@@ -202,10 +229,25 @@ def run_one(asset,tf,bars,folds,out):
         x["vol_ratio"]=x["vol_ratio"].fillna(1.0)
     events=make_events(x,raw,asset,tf)
     if not events: raise RuntimeError(f"No candidate events for {asset} {tf}")
+    if asset=="GOLD":
+        buy_entry_hi,buy_entry_lo=x.ask_High.to_numpy(float),x.ask_Low.to_numpy(float)
+        buy_exit_hi,buy_exit_lo=x.bid_High.to_numpy(float),x.bid_Low.to_numpy(float)
+        sell_entry_hi,sell_entry_lo=x.bid_High.to_numpy(float),x.bid_Low.to_numpy(float)
+        sell_exit_hi,sell_exit_lo=x.ask_High.to_numpy(float),x.ask_Low.to_numpy(float)
+    else:
+        buy_entry_hi,buy_entry_lo=x.High.to_numpy(float),x.Low.to_numpy(float)
+        buy_exit_hi,buy_exit_lo=buy_entry_hi,buy_entry_lo
+        sell_entry_hi,sell_entry_lo=buy_entry_hi,buy_entry_lo
+        sell_exit_hi,sell_exit_lo=buy_exit_hi,buy_exit_lo
+    buy_entry_index=RangeTouchIndex(buy_entry_hi,buy_entry_lo)
+    buy_exit_index=RangeTouchIndex(buy_exit_hi,buy_exit_lo)
+    sell_entry_index=RangeTouchIndex(sell_entry_hi,sell_entry_lo)
+    sell_exit_index=RangeTouchIndex(sell_exit_hi,sell_exit_lo)
     resolved=[]
     for e in events:
-        lifecycle=resolve_event(e,x,asset)
-        resolved.append({**e,**lifecycle})
+        if e["direction"]=="BUY": life=resolve_event(e,x,asset,buy_entry_index,buy_exit_index)
+        else: life=resolve_event(e,x,asset,sell_entry_index,sell_exit_index)
+        resolved.append({**e,**life})
     df=pd.DataFrame(resolved)
     df["event_id"]=df.asset+"|"+df.timeframe+"|"+df.signal_index.astype(str)+"|"+df.direction
     # Only TP/SL-resolved events train the conditional second-stage classifier.
