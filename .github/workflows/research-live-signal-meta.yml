@@ -1,0 +1,88 @@
+name: Live-Signal Meta-Label and Regime Research
+
+on:
+  push:
+    branches:
+      - research/live-signal-meta-regime-dec2026
+    paths:
+      - '.github/workflows/research-live-signal-meta.yml'
+      - 'research/live_signal_meta/**'
+      - 'research/lifecycle_aligned/**'
+      - 'tests/test_meta_label_research.py'
+      - 'tests/test_lifecycle_target.py'
+      - 'ai_engine.py'
+      - 'decision.py'
+      - 'market.py'
+      - 'config.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: live-signal-meta-regime-research
+  cancel-in-progress: false
+
+jobs:
+  isolated-meta-research:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Checkout this research branch only
+        uses: actions/checkout@v4
+        with:
+          ref: \${{ github.ref }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install research dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Compile research modules
+        run: |
+          python -m compileall -q research/live_signal_meta research/lifecycle_aligned
+
+      - name: Test lifecycle labels and censoring
+        run: |
+          python -m unittest discover -s tests -p 'test_lifecycle_target.py' -v
+
+      - name: Test Meta-label weighting and execution replay
+        run: |
+          python -m unittest discover -s tests -p 'test_meta_label_research.py' -v
+
+      - name: Run live-signal walk-forward Meta research
+        env:
+          PYTHONUNBUFFERED: '1'
+        run: |
+          python research/live_signal_meta/run_meta_label_walkforward.py \
+            --assets BTC GOLD \
+            --timeframes 5m 15m 1h \
+            --bars 20000 \
+            --folds 5 \
+            --train-bars 10000 \
+            --meta-warmup-bars 2000 \
+            --out research_output_live_meta
+
+      - name: Upload isolated research outputs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-signal-meta-regime-research
+          path: |
+            research_output_live_meta/manifest.json
+            research_output_live_meta/oos_candidate_predictions.csv
+            research_output_live_meta/fold_predictive_metrics.csv
+            research_output_live_meta/sample_uniqueness.csv
+            research_output_live_meta/execution_cost_sensitivity.csv
+            research_output_live_meta/non_overlapping_trade_ledger.csv
+            research_output_live_meta/market_regime_breakdown.csv
+            research_output_live_meta/base_model_training_audit.csv
+          if-no-files-found: warn
+          retention-days: 30
