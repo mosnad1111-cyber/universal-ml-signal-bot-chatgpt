@@ -14,7 +14,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: root-cause-repair-${{ github.ref }}
+  group: root-cause-repair-followup-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
