@@ -454,14 +454,16 @@ def run_asset_timeframe(asset, tf, args):
             else:
                 prediction_matrix[model_name] = np.asarray([], dtype=float)
 
+        fold_oos_events = []
         for j, event in enumerate(test_events):
             event = dict(event)
             for model_name in MODEL_NAMES:
                 values = prediction_matrix.get(model_name, np.asarray([], dtype=float))
                 event["p_" + model_name] = float(values[j]) if len(values) == len(test_events) else None
             all_oos.append(event)
+            fold_oos_events.append(event)
 
-        resolved_test = [e for e in test_events if e.get("new_y") is not None]
+        resolved_test = [e for e in fold_oos_events if e.get("new_y") is not None]
         y_test = [int(e["new_y"]) for e in resolved_test]
         base_prob = [float(e["base_ai_probability"]) for e in resolved_test]
         train_rate = float(np.mean([int(e["new_y"]) for e in train_events])) if train_events else 0.5
