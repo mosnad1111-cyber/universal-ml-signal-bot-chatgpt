@@ -1,0 +1,71 @@
+name: Lifecycle-Aligned TP vs SL Research
+
+on:
+  push:
+    branches:
+      - research/lifecycle-aligned-target-dec2026
+    paths:
+      - '.github/workflows/research-lifecycle-aligned-target.yml'
+      - 'research/lifecycle_aligned/**'
+      - 'tests/test_lifecycle_target.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lifecycle-aligned-target-research
+  cancel-in-progress: false
+
+jobs:
+  lifecycle-research:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Checkout isolated research branch
+        uses: actions/checkout@v4
+        with:
+          ref: research/lifecycle-aligned-target-dec2026
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Test lifecycle and censoring semantics
+        run: |
+          python -m unittest discover -s tests -p 'test_lifecycle_target.py' -v
+
+      - name: Run lifecycle-aligned sequential walk-forward
+        env:
+          PYTHONUNBUFFERED: '1'
+        run: |
+          python research/lifecycle_aligned/run_lifecycle_walkforward.py \
+            --assets BTC GOLD \
+            --timeframes 5m 15m 1h \
+            --bars 20000 \
+            --folds 5 \
+            --min-train-bars 8000 \
+            --out research_output_lifecycle
+
+      - name: Upload research outputs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lifecycle-aligned-tp-sl-research
+          path: |
+            research_output_lifecycle/manifest.json
+            research_output_lifecycle/fold_metrics.csv
+            research_output_lifecycle/summary.csv
+            research_output_lifecycle/oos_predictions.csv
+            research_output_lifecycle/same_case_cohorts.csv
+            research_output_lifecycle/lifecycle_audit.json
+          if-no-files-found: warn
+          retention-days: 30
