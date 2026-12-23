@@ -1,6 +1,6 @@
 import numpy as np
 import pandas as pd
-from research.root_cause_repair.run_root_cause_repair import resolve_event
+from research.root_cause_repair.run_root_cause_repair import resolve_event, RangeTouchIndex
 
 
 def bars(rows):
@@ -56,3 +56,21 @@ def test_activated_but_unresolved_is_censored_active():
     result=resolve_event(event(),x,"GOLD")
     assert result["entry_status"]=="ACTIVATED"
     assert result["outcome"]=="CENSORED_ACTIVE"
+
+
+
+def test_range_touch_index_returns_first_future_touch_only():
+    index=RangeTouchIndex(
+        high=np.array([100.0,100.8,101.2,102.0]),
+        low=np.array([99.0,99.4,100.2,101.0]),
+    )
+    assert index.first_touch(101.0,1)==2
+    assert index.first_touch(101.0,3) is None
+
+
+def test_range_touch_index_finds_first_barrier_candle():
+    index=RangeTouchIndex(
+        high=np.array([100.0,103.0,106.0,107.0]),
+        low=np.array([99.0,100.0,100.5,98.0]),
+    )
+    assert index.first_barrier(99.0,105.0,"BUY",1)==1
