@@ -151,9 +151,9 @@ def simulate_non_overlapping(events, n_bars, probability_column=None, threshold=
         resolved_i = e.get("resolved_index")
         lock_until = int(resolved_i) if resolved_i is not None else int(n_bars)
         ledger.append({
-            "event_id": e["event_id"], "asset": e["asset"], "timeframe": e["timeframe"],
-            "fold": e.get("fold"), "signal_index": signal_i, "signal_time": e["signal_time"],
-            "direction": e["direction"], "outcome": status, "gross_r": gross_r,
+            "event_id": e["event_id"], "asset": e.get("asset", "TEST"), "timeframe": e.get("timeframe", "TEST"),
+            "fold": e.get("fold"), "signal_index": signal_i, "signal_time": e.get("signal_time"),
+            "direction": e.get("direction"), "outcome": status, "gross_r": gross_r,
             "resolved_index": resolved_i, "resolved_time": e.get("resolved_time"),
             "meta_probability": e.get(probability_column) if probability_column else None,
         })
