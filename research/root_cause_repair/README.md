@@ -26,3 +26,16 @@ This package is research-only. It does not import the production Engine, databas
 GitHub Actions workflow: **Isolated Root Cause Repair Research**.
 
 No production code, runtime configuration, production database, Render service, or live model is modified.
+
+
+## Follow-up diagnostic round
+
+The follow-up extends Stage 1 entry-arrival labels to 1, 3, 6, 12, 24, 48, 96 and 192 candles. Short horizons are included because the first run showed that 48/96-candle entry labels were almost always positive, leaving too few negative examples for a meaningful classifier. A horizon is reported only when both classes have sufficient training support; a missing Stage 1 metric is a failed feasibility check, not a successful result.
+
+The workflow also writes:
+- `direction_fold_metrics.csv` and `direction_metrics.csv`: OOS metrics split by BUY/SELL, asset, timeframe, model and calibration.
+- `timeframe_pooled_metrics.csv`: descriptive pooled comparisons by timeframe family and direction. These are distinct candidate populations, not a same-signal timeframe ablation.
+- `model_match_audit.json`: verifies baseline and repaired feature models were evaluated on the same event IDs per task/fold.
+- `research_diagnostics.json`: counts and interpretation limitations.
+
+No threshold is optimized on OOS outcomes. TP/SL selection uses the prespecified break-even thresholds for 0, 0.10R and 0.20R cost assumptions. BTC execution costs remain unverified without historical bid/ask data.
