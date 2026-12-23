@@ -8,10 +8,10 @@ This package is research-only. It does not import the production Engine, databas
 2. **Two-stage lifecycle audit:** candidate entry activation is measured separately from TP/SL outcome. No-entry and active-at-end cases are right-censored, never silently relabeled as losses.
 3. **Correct Gold execution side:** Gold signals use aligned Dukascopy BID and ASK candles. BUY entry uses ASK and exits use BID; SELL entry uses BID and exits use ASK. Same-bar ambiguity is scored conservatively as SL.
 4. **Remove fabricated Gold volume from model inputs:** if Dukascopy has no usable volume field, `vol_ratio` is excluded from Gold model features. The technical score still follows production's neutral missing-volume behavior.
-5. **Regime and spread context:** model inputs include volatility rank, trend strength, and Gold spread/ATR.
-6. **Temporal leakage control:** only TP/SL events resolved strictly before a fold start may train that fold.
-7. **Probability calibration:** Platt calibration is fitted on the final chronological 20% of training events only. OOS test outcomes are never used to fit calibration or choose a threshold.
-8. **Cost-aware evaluation:** reports expected R at 0, 0.10R, and 0.20R costs using the 2R:1R payoff assumption.
+5. **Order-flow and regime features:** BTC research inputs include Binance taker-buy volume ratio, quote volume and trade count; Gold inputs include spread/ATR. Gold's constant volume proxy is excluded from learning.
+6. **Matched model comparison:** a production-feature baseline and a repaired feature set are evaluated on the same candidate events and the same OOS folds.\n7. **Temporal leakage control:** only TP/SL events resolved strictly before a fold start may train that fold.
+8. **Probability calibration:** Platt calibration is fitted on the final chronological 20% of training events only. OOS test outcomes are never used to fit calibration or choose a threshold.
+9. **Cost-aware evaluation:** reports expected R at 0, 0.10R, and 0.20R costs using the 2R:1R payoff assumption.
 
 ## Important data limitations
 
