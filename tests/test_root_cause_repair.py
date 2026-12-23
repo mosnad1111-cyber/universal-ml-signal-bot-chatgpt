@@ -61,8 +61,8 @@ def test_activated_but_unresolved_is_censored_active():
 
 def test_range_touch_index_returns_first_future_touch_only():
     index=RangeTouchIndex(
-        high=np.array([100.0,100.8,101.2,102.0]),
-        low=np.array([99.0,99.4,100.2,101.0]),
+        high=np.array([100.0,100.8,101.2,100.9]),
+        low=np.array([99.0,99.4,100.2,100.2]),
     )
     assert index.first_touch(101.0,1)==2
     assert index.first_touch(101.0,3) is None
