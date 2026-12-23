@@ -5,13 +5,13 @@ This package is research-only. It does not import the production Engine, databas
 ## Changes under test
 
 1. **Signal-population alignment:** candidate events use the production technical scoring function, higher-timeframe direction filter, entry/SL/TP geometry, risk bounds, score threshold, and direction-gap rule. AI is set to a neutral 0.50 only to define the pre-AI candidate universe; the study does not claim these are identical to historically emitted Telegram signals.
-2. **Two-stage lifecycle audit:** candidate entry activation is measured separately from TP/SL outcome. No-entry and active-at-end cases are right-censored, never silently relabeled as losses.
+2. **Two-stage learning:** Stage 1 predicts whether Entry is reached within 48 or 96 candles; incomplete observation windows are censored. Stage 2 predicts TP versus SL only after activation. No-entry and active-at-end cases are never silently relabeled as losses.
 3. **Correct Gold execution side:** Gold signals use aligned Dukascopy BID and ASK candles. BUY entry uses ASK and exits use BID; SELL entry uses BID and exits use ASK. Same-bar ambiguity is scored conservatively as SL.
 4. **Remove fabricated Gold volume from model inputs:** if Dukascopy has no usable volume field, `vol_ratio` is excluded from Gold model features. The technical score still follows production's neutral missing-volume behavior.
 5. **Order-flow and regime features:** BTC research inputs include Binance taker-buy volume ratio, quote volume and trade count; Gold inputs include spread/ATR. Gold's constant volume proxy is excluded from learning.
-6. **Matched model comparison:** a production-feature baseline and a repaired feature set are evaluated on the same candidate events and the same OOS folds.\n7. **Temporal leakage control:** only TP/SL events resolved strictly before a fold start may train that fold.
-8. **Probability calibration:** Platt calibration is fitted on the final chronological 20% of training events only. OOS test outcomes are never used to fit calibration or choose a threshold.
-9. **Cost-aware evaluation:** reports expected R at 0, 0.10R, and 0.20R costs using the 2R:1R payoff assumption.
+6. **Leakage-safe feature handling:** no global full-history imputation is used; XGBoost's native missing-value handling avoids learning future medians.\n7. **Matched model comparison:** a production-feature baseline and a repaired feature set are evaluated on the same candidate events and the same OOS folds.\n8. **Temporal leakage control:** only TP/SL events resolved strictly before a fold start may train that fold.
+9. **Probability calibration:** Platt calibration is fitted on the final chronological 20% of training events only. OOS test outcomes are never used to fit calibration or choose a threshold.
+10. **Cost-aware evaluation:** reports expected R at 0, 0.10R, and 0.20R costs using the 2R:1R payoff assumption.
 
 ## Important data limitations
 
