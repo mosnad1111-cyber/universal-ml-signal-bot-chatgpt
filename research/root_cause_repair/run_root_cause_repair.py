@@ -266,7 +266,7 @@ def run_one(asset,tf,bars,folds,out):
         else:
             life=resolve_event(e,x,asset,sell_entry_index,sell_exit_index); eindex=sell_entry_index
         touch=eindex.first_touch(e["entry"],e["signal_index"]+1)
-        for horizon in (48,96,192):
+        for horizon in (1,3,6,12,24,48,96,192):
             if touch is not None and touch<=e["signal_index"]+horizon: life["entry_within_"+str(horizon)]=1
             elif e["signal_index"]+horizon<len(x): life["entry_within_"+str(horizon)]=0
             else: life["entry_within_"+str(horizon)]=None
@@ -299,7 +299,7 @@ def run_one(asset,tf,bars,folds,out):
         # Stage 1: probability of Entry activation within a declared horizon.
         # A miss after 48/96 bars is a horizon-specific negative, not a permanent
         # no-entry claim; incomplete windows remain censored and are excluded.
-        for horizon in (48,96):
+        for horizon in (1,3,6,12,24,48,96,192):
             label_col="entry_within_"+str(horizon)
             eligible=df[df[label_col].notna()].copy()
             train_entry=eligible[(eligible.signal_index<start)&
@@ -362,12 +362,8 @@ def run_one(asset,tf,bars,folds,out):
     audit={"asset":asset,"timeframe":tf,"bars":len(x),"candidate_events":len(df),
       "matured_tp_sl":len(matured),"censored_no_entry":int((df.entry_status=="CENSORED_NO_ENTRY").sum()),
       "censored_active":int((df.outcome=="CENSORED_ACTIVE").sum()),
-      "entry_within_48_observed":int(df.entry_within_48.notna().sum()),
-      "entry_within_48_positive":int((df.entry_within_48==1).sum()),
-      "entry_within_96_observed":int(df.entry_within_96.notna().sum()),
-      "entry_within_96_positive":int((df.entry_within_96==1).sum()),
-      "entry_within_192_observed":int(df.entry_within_192.notna().sum()),
-      "entry_within_192_positive":int((df.entry_within_192==1).sum()),
+      **{f"entry_within_{h}_observed":int(df[f"entry_within_{h}"].notna().sum()) for h in (1,3,6,12,24,48,96,192)},
+      **{f"entry_within_{h}_positive":int((df[f"entry_within_{h}"]==1).sum()) for h in (1,3,6,12,24,48,96,192)},
       "tp":int((df.outcome=="TP").sum()),"sl":int((df.outcome=="SL").sum()),
       "feature_names":feat_names,"market_source":raw.attrs.get("market_data_source",raw.attrs.get("market_data_source","unknown")),
       "volume_semantics":raw.attrs.get("volume_semantics","provider volume"),
