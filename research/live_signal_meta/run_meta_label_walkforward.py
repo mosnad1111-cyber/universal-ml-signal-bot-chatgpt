@@ -212,12 +212,12 @@ def binary_metrics(y_true, probabilities, train_rate):
 def train_meta_models(train_events, test_events, n_bars, volume_informative):
     """Fit only on earlier OOS candidates whose TP/SL outcomes matured before cutoff."""
     if len(train_events) < 60:
-        return {}, {"status": "insufficient_rows", "train_n": len(train_events)}
+        return {}, {"status": "insufficient_rows", "train_n": len(train_events)}, None
     y_train = np.asarray([int(e["new_y"]) for e in train_events], dtype=int)
     counts = np.bincount(y_train, minlength=2)
     if int(counts.min()) < 15:
         return {}, {"status": "insufficient_class_support", "train_n": len(train_events),
-                    "train_tp": int(counts[1]), "train_sl": int(counts[0])}
+                    "train_tp": int(counts[1]), "train_sl": int(counts[0])}, None
 
     x_train_raw = meta_feature_frame(train_events, volume_informative)
     x_test_raw = meta_feature_frame(test_events, volume_informative)
