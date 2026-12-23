@@ -24,9 +24,9 @@ class LifecycleTargetTests(unittest.TestCase):
         self.assertEqual(result, ("CENSORED_NO_ENTRY", None, None))
 
     def test_activated_but_unresolved_candidate_is_censored(self):
-        high = [101.0] * 20
-        low = [99.0] * 20
-        high[2], low[2] = 100.5, 99.5
+        high = [99.5] * 20
+        low = [98.0] * 20
+        high[2:], low[2:] = [100.5] * 18, [99.5] * 18
         outcome, activation, resolved = resolve_lifecycle(
             OHLCIndex(high, low), 0, "BUY", 100.0, 97.0, 106.0
         )
