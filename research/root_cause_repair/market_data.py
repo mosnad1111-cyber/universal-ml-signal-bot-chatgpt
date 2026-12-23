@@ -62,10 +62,10 @@ def fetch_gold_bid_ask(timeframe: str, bars: int) -> pd.DataFrame:
     x = x.tail(int(bars))
     if len(x) < min(1000, int(bars) // 2):
         raise RuntimeError(f"Too few aligned BID/ASK bars: {len(x)}")
-    # Mid-price bars are used only for signal features; execution labels use the
-    # correct side: BUY entry on ASK, BUY exits on BID; SELL entry on BID, exits on ASK.
+    # Keep BID OHLC for signal features and production-compatible entry/SL/TP geometry.
+    # Execution labels separately use ASK for BUY entry and SELL exit.
     for field in ("Open","High","Low","Close"):
-        x[field] = (x["bid_"+field] + x["ask_"+field]) / 2.0
+        x[field] = x["bid_"+field]
     if "bid_Volume" in x:
         x["Volume"] = x["bid_Volume"]
         x.attrs["volume_semantics"] = "Dukascopy BID-side reported volume; verify provider definition"
