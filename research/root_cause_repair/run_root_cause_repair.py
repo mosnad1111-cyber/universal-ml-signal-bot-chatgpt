@@ -1,0 +1,292 @@
+"""Isolated root-cause repair experiment. Reads public market data only; never imports DB/Telegram/Engine."""
+from __future__ import annotations
+import argparse, json, os
+from pathlib import Path
+import numpy as np
+import pandas as pd
+from sklearn.impute import SimpleImputer
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import roc_auc_score, brier_score_loss, log_loss, average_precision_score
+from xgboost import XGBClassifier
+import market
+from config import RR, DIVISOR, SL_ATR_MULT, MIN_SCORE_5M, MIN_SCORE_15M, MIN_SCORE_1H
+from ai_engine import FEATURES
+from decision import _score_direction
+from .market_data import fetch_research_data
+
+
+TFS = ("5m", "15m", "1h")
+DIRS = ("BUY", "SELL")
+BASE_FEATURES = [f for f in FEATURES if f != "direction"]
+
+
+def enrich_context(symbol, tf, x):
+    x = x.copy().sort_index()
+    required = {"5m": ("15m", "1h"), "15m": ("1h",), "1h": ()}[tf]
+    for htf, prefix in (("15m", "ctx15"), ("1h", "ctx1h")):
+        if htf not in required:
+            for name, value in (("trend",0.0),("rsi",50.0),("macd_hist",0.0),("dist_ema20",0.0)):
+                x[prefix+"_"+name] = value
+            continue
+        hraw = market.fetch(symbol, htf, period=12000)
+        if len(hraw) > 1:
+            hraw = hraw.iloc[:-1].copy()
+        h = market.add_features(hraw).dropna(subset=["ema20","ema50","ema200","rsi","macd_hist","dist_ema20"])
+        h[prefix+"_trend"] = np.where((h.ema20>h.ema50)&(h.ema50>h.ema200),1.0,
+                                      np.where((h.ema20<h.ema50)&(h.ema50<h.ema200),-1.0,0.0))
+        h[prefix+"_rsi"], h[prefix+"_macd_hist"], h[prefix+"_dist_ema20"] = h.rsi, h.macd_hist, h.dist_ema20
+        h = h[[prefix+"_trend",prefix+"_rsi",prefix+"_macd_hist",prefix+"_dist_ema20"]].copy()
+        h.index = h.index + pd.Timedelta({"15m":"15min","1h":"1h"}[htf])
+        x = pd.merge_asof(x.sort_index(),h.sort_index(),left_index=True,right_index=True,direction="backward")
+    return x
+
+
+def context_for_row(row, tf):
+    if tf == "5m":
+        a,b = int(row.get("ctx15_trend",0)), int(row.get("ctx1h_trend",0))
+        return {"trend": 1 if a>0 and b>0 else (-1 if a<0 and b<0 else 0)}
+    if tf == "15m":
+        return {"trend": int(row.get("ctx1h_trend",0))}
+    return {"trend": 0}
+
+
+def candidate_levels(row, direction):
+    close, atr = float(row.Close), float(row.atr)
+    hi, lo = float(row.high20), float(row.low20)
+    span = max(hi-lo,atr)
+    if direction == "BUY":
+        entry=max(close,lo+span/DIVISOR)
+        sl=min(lo-0.10*atr,entry-SL_ATR_MULT*atr)
+        tp=entry+RR*(entry-sl)
+    else:
+        entry=min(close,hi-span/DIVISOR)
+        sl=max(hi+0.10*atr,entry+SL_ATR_MULT*atr)
+        tp=entry-RR*(sl-entry)
+    risk=abs(entry-sl)/atr
+    if not np.isfinite(risk) or risk<0.55 or risk>3.0:
+        return None
+    return float(entry),float(sl),float(tp)
+
+
+def make_events(x, raw, asset, tf):
+    """Use production scoring/filters, but neutral AI=0.5 to create the pre-AI candidate universe."""
+    rows=[]
+    min_score={"5m":MIN_SCORE_5M,"15m":MIN_SCORE_15M,"1h":MIN_SCORE_1H}[tf]
+    for i in range(220,len(x)-1):
+        row=x.iloc[i]
+        if not np.isfinite(row[BASE_FEATURES].to_numpy(dtype=float)).all():
+            continue
+        ctx=context_for_row(row,tf)
+        scored=[]
+        for direction in DIRS:
+            if ctx["trend"]>0 and direction!="BUY": continue
+            if ctx["trend"]<0 and direction!="SELL": continue
+            score=float(_score_direction(row,direction,0.5,ctx))
+            levels=candidate_levels(row,direction)
+            if levels is not None:
+                scored.append((score,direction,levels))
+        if not scored: continue
+        scored.sort(key=lambda z:z[0],reverse=True)
+        if scored[0][0] < min_score: continue
+        if len(scored)>1 and scored[0][0]-scored[1][0] < 7.0: continue
+        score,direction,levels=scored[0]
+        entry,sl,tp=levels
+        feature_cols=[f for f in BASE_FEATURES if f in x.columns]
+        if asset=="GOLD":
+            # Gold's former constant Volume proxy must not be a learned feature.
+            feature_cols=[f for f in feature_cols if f!="vol_ratio"]
+        features=row[feature_cols].astype(float).to_dict()
+        features["direction"] = 1 if direction=="BUY" else 0
+        features["regime_volatility"] = float(row.get("atr_rank",0.5))
+        features["regime_trend"] = float(row.get("trend_strength",0.0))
+        if asset=="GOLD":
+            spread=float(row.get("spread_close",np.nan))
+            features["spread_atr"] = spread/float(row.atr) if np.isfinite(spread) else np.nan
+        rows.append({"asset":asset,"timeframe":tf,"signal_index":i,"signal_time":x.index[i].isoformat(),
+                     "direction":direction,"technical_score":score,"entry":entry,"sl":sl,"tp":tp,
+                     "features":features})
+    return rows
+
+
+def _touch(high,low,price):
+    return low <= price <= high
+
+
+def resolve_event(event, x, asset):
+    """Correct side-of-market lifecycle for gold; BTC historical spread is unavailable."""
+    i=event["signal_index"]; direction=event["direction"]
+    if asset=="GOLD":
+        bid_h=x.bid_High.to_numpy(float); bid_l=x.bid_Low.to_numpy(float)
+        ask_h=x.ask_High.to_numpy(float); ask_l=x.ask_Low.to_numpy(float)
+    else:
+        bid_h=x.High.to_numpy(float); bid_l=x.Low.to_numpy(float)
+        # No historical BTC ASK history in Binance OHLC klines. Mark execution as
+        # unpriced; use midpoint lifecycle for classification, not a fake spread.
+        ask_h=bid_h; ask_l=bid_l
+    entry,sl,tp=event["entry"],event["sl"],event["tp"]
+    entry_h,entry_l=(ask_h,ask_l) if direction=="BUY" else (bid_h,bid_l)
+    exit_h,exit_l=(bid_h,bid_l) if direction=="BUY" else (ask_h,ask_l)
+    activation=None
+    for j in range(i+1,len(x)):
+        if _touch(entry_h[j],entry_l[j],entry):
+            activation=j; break
+    if activation is None:
+        return {"activation":None,"resolved":None,"entry_status":"CENSORED_NO_ENTRY","outcome":None}
+    # Conservative ambiguous entry candle: any TP/SL touch is booked as SL.
+    hit_sl=(exit_l[activation]<=sl) if direction=="BUY" else (exit_h[activation]>=sl)
+    hit_tp=(exit_h[activation]>=tp) if direction=="BUY" else (exit_l[activation]<=tp)
+    if hit_sl or hit_tp:
+        return {"activation":activation,"resolved":activation,"entry_status":"ACTIVATED","outcome":"SL"}
+    for j in range(activation+1,len(x)):
+        hit_sl=(exit_l[j]<=sl) if direction=="BUY" else (exit_h[j]>=sl)
+        hit_tp=(exit_h[j]>=tp) if direction=="BUY" else (exit_l[j]<=tp)
+        if hit_sl and hit_tp: return {"activation":activation,"resolved":j,"entry_status":"ACTIVATED","outcome":"SL"}
+        if hit_sl: return {"activation":activation,"resolved":j,"entry_status":"ACTIVATED","outcome":"SL"}
+        if hit_tp: return {"activation":activation,"resolved":j,"entry_status":"ACTIVATED","outcome":"TP"}
+    return {"activation":activation,"resolved":None,"entry_status":"ACTIVATED","outcome":"CENSORED_ACTIVE"}
+
+
+def fit_model(X,y):
+    if len(X)<120 or y.nunique()!=2 or int(y.value_counts().min())<20:
+        return None
+    model=XGBClassifier(n_estimators=300,max_depth=3,learning_rate=.03,subsample=.8,
+        colsample_bytree=.8,min_child_weight=8,reg_alpha=.3,reg_lambda=3.0,
+        objective="binary:logistic",eval_metric="logloss",tree_method="hist",random_state=42,n_jobs=1)
+    model.fit(X,y.astype(int))
+    return model
+
+
+def calibrate(raw_p,y):
+    """Platt scaling fitted only on the chronological calibration slice."""
+    p=np.clip(np.asarray(raw_p,float),1e-5,1-1e-5)
+    z=np.log(p/(1-p)).reshape(-1,1)
+    if len(np.unique(y))<2 or len(y)<40: return None
+    cal=LogisticRegression(C=1.0,solver="lbfgs")
+    cal.fit(z,np.asarray(y,dtype=int))
+    return cal
+
+
+def score_fold(y,p,train_rate,cost_r):
+    y=np.asarray(y,dtype=int); p=np.clip(np.asarray(p,float),1e-6,1-1e-6)
+    base=np.full(len(y),float(train_rate))
+    brier=float(brier_score_loss(y,p)); bb=float(brier_score_loss(y,base))
+    threshold=(1.0+cost_r)/(1.0+RR)
+    take=p>=threshold
+    net=np.where(y==1,RR,-1.0)-cost_r
+    return {"n":int(len(y)),"tp_rate":float(y.mean()),
+      "auc":float(roc_auc_score(y,p)) if len(np.unique(y))==2 else None,
+      "pr_auc":float(average_precision_score(y,p)) if len(np.unique(y))==2 else None,
+      "brier":brier,"brier_skill":float(1-brier/bb) if bb>0 else None,
+      "log_loss":float(log_loss(y,p,labels=[0,1])),
+      "breakeven_threshold":threshold,"selected_n":int(take.sum()),
+      "selected_tp_rate":float(y[take].mean()) if take.any() else None,
+      "selected_net_r_per_trade":float(net[take].mean()) if take.any() else None}
+
+
+def run_one(asset,tf,bars,folds,out):
+    symbol="TVC:GOLD" if asset=="GOLD" else "BINANCE:BTCUSDT"
+    raw=fetch_research_data(asset,tf,bars)
+    if len(raw)>1: raw=raw.iloc[:-1].copy()
+    x=market.add_features(raw).replace([np.inf,-np.inf],np.nan)
+    # Keep neutral volume only for the production scoring formula; do not train on
+    # a fabricated constant Gold volume feature.
+    if asset=="GOLD" and x["vol_ratio"].isna().all(): x["vol_ratio"]=np.nan
+    x=enrich_context(symbol,tf,x)
+    if asset=="GOLD":
+        # decision scoring treats missing volume as neutral; the model excludes it.
+        x["vol_ratio"]=np.nan
+    else:
+        x["vol_ratio"]=x["vol_ratio"].fillna(1.0)
+    events=make_events(x,raw,asset,tf)
+    if not events: raise RuntimeError(f"No candidate events for {asset} {tf}")
+    resolved=[]
+    for e in events:
+        lifecycle=resolve_event(e,x,asset)
+        resolved.append({**e,**lifecycle})
+    df=pd.DataFrame(resolved)
+    df["event_id"]=df.asset+"|"+df.timeframe+"|"+df.signal_index.astype(str)+"|"+df.direction
+    # Only TP/SL-resolved events train the conditional second-stage classifier.
+    matured=df[df.outcome.isin(["TP","SL"])].copy()
+    if len(matured)<200: raise RuntimeError(f"Too few matured TP/SL events: {len(matured)}")
+    feat_names=list(matured.iloc[0].features.keys())
+    X=pd.DataFrame(matured.features.tolist(),index=matured.index)[feat_names].replace([np.inf,-np.inf],np.nan)
+    X=X.fillna(X.median(numeric_only=True)).fillna(0.0)
+    y=(matured.outcome=="TP").astype(int)
+    # Time folds are defined by candle positions, not row order. Labels are
+    # eligible for training only if the exit occurred before the fold starts.
+    first=int(len(x)*.50); block=(len(x)-first)//folds
+    if block<100: raise RuntimeError("Test fold too short")
+    fold_rows=[]; pred_rows=[]
+    for k in range(folds):
+        start=first+k*block; end=first+(k+1)*block if k<folds-1 else len(x)
+        train=matured[(matured.signal_index<start)&(matured.resolved<start)]
+        test=matured[(matured.signal_index>=start)&(matured.signal_index<end)]
+        if len(train)<200 or len(test)<30: continue
+        # Chronological train/calibration split. Calibration never sees OOS test.
+        cut=int(len(train)*.80)
+        tr=train.iloc[:cut]; cal=train.iloc[cut:]
+        if len(tr)<120 or len(cal)<40: continue
+        Xi=X.loc[tr.index]; Xc=X.loc[cal.index]; Xt=X.loc[test.index]
+        model=fit_model(Xi,tr.outcome.eq("TP").astype(int))
+        if model is None: continue
+        pc=model.predict_proba(Xc)[:,1]
+        calibrator=calibrate(pc,cal.outcome.eq("TP").astype(int))
+        raw_test=model.predict_proba(Xt)[:,1]
+        calibrated=calibrator.predict_proba(np.log(np.clip(raw_test,1e-5,1-1e-5)/(1-np.clip(raw_test,1e-5,1-1e-5))).reshape(-1,1))[:,1] if calibrator else raw_test
+        for cost in (0.0,0.10,0.20):
+            metrics=score_fold(test.outcome.eq("TP").astype(int),calibrated,
+                               float(tr.outcome.eq("TP").mean()),cost)
+            fold_rows.append({"asset":asset,"timeframe":tf,"fold":k+1,"model":"event_aligned_platt_xgb",
+                              "train_n":len(tr),"calibration_n":len(cal),"test_n":len(test),
+                              "cost_r":cost,**metrics})
+        for eid,pr,pcal,outcome in zip(test.event_id,raw_test,calibrated,test.outcome):
+            pred_rows.append({"event_id":eid,"asset":asset,"timeframe":tf,"fold":k+1,
+                              "outcome":outcome,"probability_raw":float(pr),
+                              "probability_calibrated":float(pcal)})
+    audit={"asset":asset,"timeframe":tf,"bars":len(x),"candidate_events":len(df),
+      "matured_tp_sl":len(matured),"censored_no_entry":int((df.entry_status=="CENSORED_NO_ENTRY").sum()),
+      "censored_active":int((df.outcome=="CENSORED_ACTIVE").sum()),
+      "tp":int((df.outcome=="TP").sum()),"sl":int((df.outcome=="SL").sum()),
+      "feature_names":feat_names,"market_source":raw.attrs.get("market_data_source",raw.attrs.get("market_data_source","unknown")),
+      "volume_semantics":raw.attrs.get("volume_semantics","provider volume"),
+      "spread_available":bool(asset=="GOLD"),
+      "btc_execution_warning":"Historical BTC best bid/ask is not present in Binance OHLC klines; BTC labels are midpoint/spot-only and require spread sensitivity before any execution claim." if asset=="BTC" else None,
+      "gold_execution_rule":"BUY entry ASK / exits BID; SELL entry BID / exits ASK" if asset=="GOLD" else None,
+      "training_rule":"candidate events use production technical score and higher-timeframe filters with neutral AI probability; TP/SL model is conditional on actual entry activation; only outcomes resolved before fold start enter training",
+      "calibration_rule":"Platt calibration uses the last chronological 20% of the training cohort; OOS test is never used for calibration or threshold selection",
+      "database_access":False,"production_write_access":False,"broker_access":False}
+    return fold_rows,pred_rows,audit
+
+
+def main():
+    p=argparse.ArgumentParser()
+    p.add_argument("--bars",type=int,default=20000); p.add_argument("--folds",type=int,default=5)
+    p.add_argument("--assets",nargs="+",choices=["BTC","GOLD"],default=["BTC","GOLD"])
+    p.add_argument("--timeframes",nargs="+",choices=list(TFS),default=list(TFS))
+    p.add_argument("--out",default="research_output_root_cause_repair")
+    a=p.parse_args()
+    if a.bars<5000 or a.folds<2: p.error("require --bars >= 5000 and --folds >= 2")
+    out=Path(a.out); out.mkdir(parents=True,exist_ok=True)
+    rows=[]; preds=[]; audits=[]; errors=[]
+    for asset in a.assets:
+        for tf in a.timeframes:
+            try:
+                r,pr,au=run_one(asset,tf,a.bars,a.folds,out); rows+=r; preds+=pr; audits.append(au)
+                print(f"{asset} {tf}: candidates={au['candidate_events']} resolved={au['matured_tp_sl']} OOS folds={sum(z['asset']==asset and z['timeframe']==tf for z in rows)}",flush=True)
+            except Exception as exc:
+                errors.append({"asset":asset,"timeframe":tf,"error":f"{type(exc).__name__}: {exc}"})
+                print(f"ERROR {asset} {tf}: {type(exc).__name__}: {exc}",flush=True)
+    pd.DataFrame(rows).to_csv(out/"fold_metrics.csv",index=False)
+    pd.DataFrame(preds).to_csv(out/"oos_predictions.csv",index=False)
+    pd.DataFrame(audits).to_json(out/"data_audit.json",orient="records",indent=2)
+    summary={"folds":a.folds,"bars_requested":a.bars,"audits":audits,"errors":errors,
+             "metrics_rows":len(rows),"prediction_rows":len(preds),
+             "production_modified":False,"database_written":False}
+    (out/"summary.json").write_text(json.dumps(summary,indent=2))
+    if not rows or errors: raise SystemExit(1)
+
+
+if __name__=="__main__":
+    main()
