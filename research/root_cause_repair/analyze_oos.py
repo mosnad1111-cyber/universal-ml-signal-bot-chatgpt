@@ -45,6 +45,13 @@ def main():
     pred["direction"]=parts[3]
     if "truth" not in pred.columns:
         pred["truth"]=np.nan
+    # Stage-2 predictions persist the resolved class as outcome ("TP"/"SL").
+    # Reconstruct the binary truth explicitly; Stage-1 rows already carry 0/1 truth.
+    tp_mask=pred.task.eq("tp_vs_sl")
+    if pred.loc[tp_mask,"outcome"].isna().any():
+        raise SystemExit("TP/SL predictions contain missing outcomes")
+    pred.loc[tp_mask,"truth"]=pred.loc[tp_mask,"outcome"].eq("TP").astype(int)
+    pred["truth"]=pd.to_numeric(pred.truth,errors="coerce")
     pred["training_rate"]=pd.to_numeric(pred.training_rate,errors="coerce")
     if pred.training_rate.isna().any(): raise SystemExit("Missing fold training rates in OOS predictions")
     rows=[]
