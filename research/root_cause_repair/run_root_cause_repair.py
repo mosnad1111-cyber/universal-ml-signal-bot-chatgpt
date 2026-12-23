@@ -73,7 +73,8 @@ def candidate_levels(row, direction):
 def make_events(x, raw, asset, tf):
     """Use production scoring/filters, but neutral AI=0.5 to create the pre-AI candidate universe."""
     rows=[]
-    symbol="TVC:GOLD" if asset=="GOLD" else "BINANCE:BTCUSDT"\n    min_score,_=thresholds_for(tf,symbol)
+    symbol="TVC:GOLD" if asset=="GOLD" else "BINANCE:BTCUSDT"
+    min_score,_=thresholds_for(tf,symbol)
     for i in range(220,len(x)-1):
         row=x.iloc[i]
         valid_cols=[f for f in BASE_FEATURES if not (asset=="GOLD" and f=="vol_ratio")]
