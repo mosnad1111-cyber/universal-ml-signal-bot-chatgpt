@@ -1,0 +1,55 @@
+name: Isolated Root Cause Repair Research
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - research/root-cause-repair-isolated-dec2026
+    paths:
+      - 'research/root_cause_repair/**'
+      - 'tests/test_root_cause_repair.py'
+      - '.github/workflows/research-root-cause-repair.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: root-cause-repair-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  isolated-research:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: research/root-cause-repair-isolated-dec2026
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+      - name: Install research dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pytest
+      - name: Run isolated execution-label tests
+        run: pytest -q tests/test_root_cause_repair.py
+      - name: Run event-aligned walk-forward research
+        env:
+          PYTHONUNBUFFERED: '1'
+        run: |
+          python -m research.root_cause_repair.run_root_cause_repair \
+            --bars 20000 --folds 5 \
+            --assets BTC GOLD \
+            --timeframes 5m 15m 1h \
+            --out research_output_root_cause_repair
+      - name: Upload research results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: isolated-root-cause-repair-results
+          path: research_output_root_cause_repair/
+          if-no-files-found: warn
+          retention-days: 30
