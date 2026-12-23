@@ -329,8 +329,8 @@ def run_one(asset,tf,bars,folds,out):
                 for eid,truth,pr,pcal in zip(test_entry.event_id,test_entry[label_col],raw_p,cal_p):
                     pred_rows.append({"task":"entry_within_"+str(horizon),"event_id":eid,
                         "asset":asset,"timeframe":tf,"fold":k+1,"model":entry_model_name,
-                        "truth":int(truth),"probability_raw":float(pr),
-                        "probability_calibrated":float(pcal)})
+                        "truth":int(truth),"training_rate":float(tr_entry[label_col].mean()),
+                        "probability_raw":float(pr),"probability_calibrated":float(pcal)})
         # Stage 2: conditional TP-vs-SL after Entry activation.
         # Chronological train/calibration split. Calibration never sees OOS test.
         cut=int(len(train)*.80)
@@ -357,8 +357,8 @@ def run_one(asset,tf,bars,folds,out):
                                       "cost_r":cost,**metrics})
             for eid,pr,pcal,outcome in zip(test.event_id,raw_test,calibrated,test.outcome):
                 pred_rows.append({"task":"tp_vs_sl","event_id":eid,"asset":asset,"timeframe":tf,"fold":k+1,
-                                  "model":model_name,"outcome":outcome,"probability_raw":float(pr),
-                                  "probability_calibrated":float(pcal)})
+                                  "model":model_name,"outcome":outcome,"training_rate":float(tr.outcome.eq("TP").mean()),
+                                  "probability_raw":float(pr),"probability_calibrated":float(pcal)})
     audit={"asset":asset,"timeframe":tf,"bars":len(x),"candidate_events":len(df),
       "matured_tp_sl":len(matured),"censored_no_entry":int((df.entry_status=="CENSORED_NO_ENTRY").sum()),
       "censored_active":int((df.outcome=="CENSORED_ACTIVE").sum()),
