@@ -11,7 +11,7 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import roc_auc_score, brier_score_loss, log_loss, average_precision_score
 from xgboost import XGBClassifier
 import market
-from config import RR, DIVISOR, SL_ATR_MULT, MIN_SCORE_5M, MIN_SCORE_15M, MIN_SCORE_1H
+from config import RR, DIVISOR, SL_ATR_MULT, thresholds_for
 from ai_engine import FEATURES
 from decision import _score_direction
 from .market_data import fetch_research_data
@@ -73,7 +73,7 @@ def candidate_levels(row, direction):
 def make_events(x, raw, asset, tf):
     """Use production scoring/filters, but neutral AI=0.5 to create the pre-AI candidate universe."""
     rows=[]
-    min_score={"5m":MIN_SCORE_5M,"15m":MIN_SCORE_15M,"1h":MIN_SCORE_1H}[tf]
+    symbol="TVC:GOLD" if asset=="GOLD" else "BINANCE:BTCUSDT"\n    min_score,_=thresholds_for(tf,symbol)
     for i in range(220,len(x)-1):
         row=x.iloc[i]
         valid_cols=[f for f in BASE_FEATURES if not (asset=="GOLD" and f=="vol_ratio")]
@@ -290,7 +290,7 @@ def run_one(asset,tf,bars,folds,out):
                               "probability_calibrated":float(pcal)})
     audit={"asset":asset,"timeframe":tf,"bars":len(x),"candidate_events":len(df),
       "matured_tp_sl":len(matured),"censored_no_entry":int((df.entry_status=="CENSORED_NO_ENTRY").sum()),
-      "censored_active":int((df.outcome=="CENSORED_ACTIVE").sum()),
+      "censored_active":int((df.outcome=="CENSORED_ACTIVE").sum()),\n      "entry_within_48_observed":int(df.entry_within_48.notna().sum()),\n      "entry_within_48_positive":int((df.entry_within_48==1).sum()),\n      "entry_within_96_observed":int(df.entry_within_96.notna().sum()),\n      "entry_within_96_positive":int((df.entry_within_96==1).sum()),\n      "entry_within_192_observed":int(df.entry_within_192.notna().sum()),\n      "entry_within_192_positive":int((df.entry_within_192==1).sum()),
       "tp":int((df.outcome=="TP").sum()),"sl":int((df.outcome=="SL").sum()),
       "feature_names":feat_names,"market_source":raw.attrs.get("market_data_source",raw.attrs.get("market_data_source","unknown")),
       "volume_semantics":raw.attrs.get("volume_semantics","provider volume"),
