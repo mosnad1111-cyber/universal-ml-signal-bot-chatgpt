@@ -45,6 +45,9 @@ jobs:
             --assets BTC GOLD \
             --timeframes 5m 15m 1h \
             --out research_output_root_cause_repair
+      - name: Analyze OOS direction and timeframe results
+        if: success()
+        run: python -m research.root_cause_repair.analyze_oos --input research_output_root_cause_repair
       - name: Upload research results
         if: always()
         uses: actions/upload-artifact@v4
