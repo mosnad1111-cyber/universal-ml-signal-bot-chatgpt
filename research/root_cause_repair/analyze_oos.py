@@ -40,10 +40,11 @@ def main():
     root=Path(a.input)
     pred=pd.read_csv(root/"oos_predictions.csv")
     if pred.empty: raise SystemExit("OOS prediction file is empty")
-    parts=pred.event_id.astype(str).str.split(r"\\|",regex=True,expand=True)
+    parts=pred.event_id.astype(str).str.split(r"\|",regex=True,expand=True)
     if parts.shape[1]<4: raise SystemExit("Unexpected event_id format")
     pred["direction"]=parts[3]
-    if "truth" not in pred.columns: pred["truth"]=np.nan\n    pred["truth"]=np.where(pred.task.eq("tp_vs_sl"),pred.outcome.eq("TP").astype(int),pred.truth)
+    if "truth" not in pred.columns:
+        pred["truth"]=np.nan
     pred["training_rate"]=pd.to_numeric(pred.training_rate,errors="coerce")
     if pred.training_rate.isna().any(): raise SystemExit("Missing fold training rates in OOS predictions")
     rows=[]
