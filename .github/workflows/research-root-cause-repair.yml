@@ -35,7 +35,7 @@ jobs:
           pip install -r requirements.txt
           pip install pytest
       - name: Run isolated execution-label tests
-        run: pytest -q tests/test_root_cause_repair.py
+        run: PYTHONPATH=. python -m pytest -q tests/test_root_cause_repair.py
       - name: Run event-aligned walk-forward research
         env:
           PYTHONUNBUFFERED: '1'
