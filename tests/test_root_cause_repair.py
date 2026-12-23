@@ -14,7 +14,7 @@ def event(direction="BUY", entry=101.0, sl=99.0, tp=105.0):
 def test_gold_buy_entry_uses_ask_not_bid():
     x=bars([
         {"bid_High":100.8,"bid_Low":100.2,"ask_High":101.2,"ask_Low":100.7},
-        {"bid_High":102.0,"bid_Low":100.0,"ask_High":102.3,"ask_Low":100.5},
+        {"bid_High":100.9,"bid_Low":100.3,"ask_High":101.2,"ask_Low":100.8},
     ])
     result=resolve_event(event(),x,"GOLD")
     assert result["activation"]==1
@@ -23,7 +23,7 @@ def test_gold_buy_entry_uses_ask_not_bid():
 def test_gold_sell_entry_uses_bid_not_ask():
     x=bars([
         {"bid_High":101.2,"bid_Low":100.7,"ask_High":101.6,"ask_Low":101.0},
-        {"bid_High":101.1,"bid_Low":100.8,"ask_High":101.5,"ask_Low":101.2},
+        {"bid_High":101.2,"bid_Low":100.8,"ask_High":101.6,"ask_Low":101.1},
     ])
     result=resolve_event(event("SELL",101.0,103.0,97.0),x,"GOLD")
     assert result["activation"]==1
@@ -32,7 +32,7 @@ def test_gold_sell_entry_uses_bid_not_ask():
 def test_gold_buy_exit_uses_bid_and_sl_wins_same_bar():
     x=bars([
         {"bid_High":100.8,"bid_Low":100.2,"ask_High":101.2,"ask_Low":100.7},
-        {"bid_High":105.2,"bid_Low":98.8,"ask_High":105.5,"ask_Low":99.1},
+        {"bid_High":105.2,"bid_Low":98.8,"ask_High":104.9,"ask_Low":99.1},
     ])
     result=resolve_event(event(),x,"GOLD")
     assert result["outcome"]=="SL"
