@@ -76,7 +76,8 @@ def make_events(x, raw, asset, tf):
     min_score={"5m":MIN_SCORE_5M,"15m":MIN_SCORE_15M,"1h":MIN_SCORE_1H}[tf]
     for i in range(220,len(x)-1):
         row=x.iloc[i]
-        if not np.isfinite(row[BASE_FEATURES].to_numpy(dtype=float)).all():
+        valid_cols=[f for f in BASE_FEATURES if not (asset=="GOLD" and f=="vol_ratio")]
+        if not np.isfinite(row[valid_cols].to_numpy(dtype=float)).all():
             continue
         ctx=context_for_row(row,tf)
         scored=[]
