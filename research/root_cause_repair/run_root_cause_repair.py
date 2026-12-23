@@ -103,6 +103,9 @@ def make_events(x, raw, asset, tf):
         features["direction"] = 1 if direction=="BUY" else 0
         features["regime_volatility"] = float(row.get("atr_rank",0.5))
         features["regime_trend"] = float(row.get("trend_strength",0.0))
+        for extra in ("taker_buy_ratio","trade_count_log","quote_volume_log"):
+            if extra in row.index:
+                features[extra]=float(row[extra]) if pd.notna(row[extra]) else np.nan
         if asset=="GOLD":
             spread=float(row.get("spread_close",np.nan))
             features["spread_atr"] = spread/float(row.atr) if np.isfinite(spread) else np.nan
@@ -262,8 +265,12 @@ def run_one(asset,tf,bars,folds,out):
     matured=df[df.outcome.isin(["TP","SL"])].copy()
     if len(matured)<200: raise RuntimeError(f"Too few matured TP/SL events: {len(matured)}")
     feat_names=list(matured.iloc[0].features.keys())
-    X=pd.DataFrame(matured.features.tolist(),index=matured.index)[feat_names].replace([np.inf,-np.inf],np.nan)
-    X=X.fillna(X.median(numeric_only=True)).fillna(0.0)
+    Xfull=pd.DataFrame(matured.features.tolist(),index=matured.index)[feat_names].replace([np.inf,-np.inf],np.nan)
+    Xfull=Xfull.fillna(Xfull.median(numeric_only=True)).fillna(0.0)
+    base_names=[f for f in BASE_FEATURES if f in Xfull.columns and not (asset=="GOLD" and f=="vol_ratio")]+["direction"]
+    repair_extras=[f for f in ("taker_buy_ratio","trade_count_log","quote_volume_log","spread_atr") if f in Xfull.columns]
+    feature_sets={"production_feature_baseline":base_names,
+                  "repaired_market_features":base_names+repair_extras}
     y=(matured.outcome=="TP").astype(int)
     # Time folds are defined by candle positions, not row order. Labels are
     # eligible for training only if the exit occurred before the fold starts.
@@ -279,23 +286,29 @@ def run_one(asset,tf,bars,folds,out):
         cut=int(len(train)*.80)
         tr=train.iloc[:cut]; cal=train.iloc[cut:]
         if len(tr)<120 or len(cal)<40: continue
-        Xi=X.loc[tr.index]; Xc=X.loc[cal.index]; Xt=X.loc[test.index]
-        model=fit_model(Xi,tr.outcome.eq("TP").astype(int))
-        if model is None: continue
-        pc=model.predict_proba(Xc)[:,1]
-        calibrator=calibrate(pc,cal.outcome.eq("TP").astype(int))
-        raw_test=model.predict_proba(Xt)[:,1]
-        calibrated=calibrator.predict_proba(np.log(np.clip(raw_test,1e-5,1-1e-5)/(1-np.clip(raw_test,1e-5,1-1e-5))).reshape(-1,1))[:,1] if calibrator else raw_test
-        for cost in (0.0,0.10,0.20):
-            metrics=score_fold(test.outcome.eq("TP").astype(int),calibrated,
-                               float(tr.outcome.eq("TP").mean()),cost)
-            fold_rows.append({"asset":asset,"timeframe":tf,"fold":k+1,"model":"event_aligned_platt_xgb",
-                              "train_n":len(tr),"calibration_n":len(cal),"test_n":len(test),
-                              "cost_r":cost,**metrics})
-        for eid,pr,pcal,outcome in zip(test.event_id,raw_test,calibrated,test.outcome):
-            pred_rows.append({"event_id":eid,"asset":asset,"timeframe":tf,"fold":k+1,
-                              "outcome":outcome,"probability_raw":float(pr),
-                              "probability_calibrated":float(pcal)})
+        for model_name,feature_names in feature_sets.items():
+            Xset=Xfull[feature_names]
+            Xi=Xset.loc[tr.index]; Xc=Xset.loc[cal.index]; Xt=Xset.loc[test.index]
+            model=fit_model(Xi,tr.outcome.eq("TP").astype(int))
+            if model is None: continue
+            pc=model.predict_proba(Xc)[:,1]
+            calibrator=calibrate(pc,cal.outcome.eq("TP").astype(int))
+            raw_test=model.predict_proba(Xt)[:,1]
+            clipped=np.clip(raw_test,1e-5,1-1e-5)
+            calibrated=calibrator.predict_proba(np.log(clipped/(1-clipped)).reshape(-1,1))[:,1] if calibrator else raw_test
+            for calibration_name,probabilities in (("raw",raw_test),("platt",calibrated)):
+                for cost in (0.0,0.10,0.20):
+                    metrics=score_fold(test.outcome.eq("TP").astype(int),probabilities,
+                                       float(tr.outcome.eq("TP").mean()),cost)
+                    fold_rows.append({"asset":asset,"timeframe":tf,"fold":k+1,
+                                      "model":model_name,"calibration":calibration_name,
+                                      "feature_count":len(feature_names),
+                                      "train_n":len(tr),"calibration_n":len(cal),"test_n":len(test),
+                                      "cost_r":cost,**metrics})
+            for eid,pr,pcal,outcome in zip(test.event_id,raw_test,calibrated,test.outcome):
+                pred_rows.append({"event_id":eid,"asset":asset,"timeframe":tf,"fold":k+1,
+                                  "model":model_name,"outcome":outcome,"probability_raw":float(pr),
+                                  "probability_calibrated":float(pcal)})
     audit={"asset":asset,"timeframe":tf,"bars":len(x),"candidate_events":len(df),
       "matured_tp_sl":len(matured),"censored_no_entry":int((df.entry_status=="CENSORED_NO_ENTRY").sum()),
       "censored_active":int((df.outcome=="CENSORED_ACTIVE").sum()),
