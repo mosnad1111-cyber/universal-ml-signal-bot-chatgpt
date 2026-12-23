@@ -3,6 +3,7 @@ from __future__ import annotations
 import pandas as pd
 import numpy as np
 import market
+import math
 
 
 def _normalise_duka_side(raw: pd.DataFrame, side_name: str) -> pd.DataFrame:
@@ -73,7 +74,7 @@ def fetch_gold_bid_ask(timeframe: str, bars: int) -> pd.DataFrame:
         x.attrs["volume_semantics"] = "unavailable; vol_ratio excluded from model features"
     x["spread_close"] = x["ask_Close"] - x["bid_Close"]
     x["spread_open"] = x["ask_Open"] - x["bid_Open"]
-    x["market_data_source"] = "Dukascopy aligned BID+ASK XAU/USD"
+    x.attrs["market_data_source"] = "Dukascopy aligned BID+ASK XAU/USD"
     return x
 
 
@@ -82,14 +83,41 @@ def fetch_research_data(asset: str, timeframe: str, bars: int) -> pd.DataFrame:
         return fetch_gold_bid_ask(timeframe, bars)
     if asset == "BTC":
         x = market.fetch("BINANCE:BTCUSDT", timeframe, period=bars).copy()
-        # Binance klines volume is real base-asset volume. Historical OHLC klines
-        # do not provide historical best bid/ask; do not pretend spread is known.
+        # Pull Binance's public kline fields omitted by the production adapter:
+        # taker-buy base volume, quote volume and trade count.
+        interval={"5m":"5m","15m":"15m","1h":"1h"}[timeframe]
+        remaining=int(bars); end_time=None; pages=[]
+        endpoints=("https://data-api.binance.vision/api/v3/klines","https://api.binance.com/api/v3/klines")
+        while remaining>0:
+            limit=min(1000,remaining); params={"symbol":"BTCUSDT","interval":interval,"limit":limit}
+            if end_time is not None: params["endTime"]=end_time
+            batch=None; errors=[]
+            for endpoint in endpoints:
+                try:
+                    response=market.requests.get(endpoint,params=params,timeout=(5,15))
+                    response.raise_for_status(); candidate=response.json()
+                    if isinstance(candidate,list) and candidate: batch=candidate; break
+                except Exception as exc: errors.append(str(exc))
+            if batch is None: raise RuntimeError("Unable to retrieve Binance flow fields: "+"; ".join(errors))
+            pages.extend(batch); remaining-=len(batch)
+            if len(batch)<limit: break
+            end_time=int(batch[0][0])-1
+        flow=pd.DataFrame(pages,columns=["open_time","Open2","High2","Low2","Close2","Volume2","close_time","quote_volume","trades","taker_buy_base","taker_buy_quote","ignore"])
+        flow=flow.drop_duplicates("open_time").sort_values("open_time")
+        flow.index=pd.to_datetime(flow.pop("open_time"),unit="ms",utc=True)
+        for col in ("Volume2","quote_volume","trades","taker_buy_base"):
+            flow[col]=pd.to_numeric(flow[col],errors="coerce")
+        flow["taker_buy_ratio"]=flow["taker_buy_base"]/flow["Volume2"].replace(0,np.nan)
+        flow["trade_count_log"]=np.log1p(flow["trades"])
+        flow["quote_volume_log"]=np.log1p(flow["quote_volume"])
+        x=x.join(flow[["taker_buy_ratio","trade_count_log","quote_volume_log"]],how="left")
+        # Binance klines do not provide historical best bid/ask. Never synthesize ASK.
         x["bid_Open"] = x["Open"]; x["bid_High"] = x["High"]
         x["bid_Low"] = x["Low"]; x["bid_Close"] = x["Close"]
         x["ask_Open"] = np.nan; x["ask_High"] = np.nan
         x["ask_Low"] = np.nan; x["ask_Close"] = np.nan
         x["spread_close"] = np.nan
-        x.attrs["market_data_source"] = x.attrs.get("market_data_source", "Binance Spot klines")
+        x.attrs["market_data_source"] = "Binance Spot klines with taker-buy volume, quote volume and trade count"
         x.attrs["volume_semantics"] = "Binance base-asset traded volume"
         x.attrs["spread_semantics"] = "historical best bid/ask unavailable from klines"
         return x
