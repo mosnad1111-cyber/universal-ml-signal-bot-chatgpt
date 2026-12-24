@@ -1,0 +1,120 @@
+"""Read-only, event-time replay using actual closed signals; no hypothetical labels."""
+import json, math, os, random
+from datetime import datetime
+import numpy as np
+
+FEATURES=("rsi","atr_pct","ret1","ret3","ret6","range","body","vol_ratio",
+ "dist_ema20","dist_ema50","atr_rank","trend_strength","ctx15_trend","ctx1h_trend")
+MIN_ROWS,MIN_CLASS, L2 = 70,20,5.0
+
+def _dt(v):
+ return v if isinstance(v,datetime) else datetime.fromisoformat(str(v).replace("Z","+00:00"))
+
+def _x(r):
+ f=r.get("features_json") or r.get("features") or {}
+ f=json.loads(f) if isinstance(f,str) else f
+ v=[float(f.get(k,0)) for k in FEATURES]
+ v += [float(str(r["direction"]).upper()=="BUY"),float(r["timeframe"]=="5m"),
+       float(r["timeframe"]=="15m"),float("BTC" in str(r["symbol"]).upper()),
+       float(r.get("ai_prob") or 0),float(r.get("score") or 0)/100]
+ x=np.asarray(v,dtype=float)
+ if not np.isfinite(x).all(): raise ValueError("Non-finite snapshot for signal "+str(r.get("id")))
+ return x
+
+def _sig(v):
+ if v>30:return 1-1e-12
+ if v< -30:return 1e-12
+ return 1/(1+math.exp(-v))
+
+def fit(rows):
+ x=np.vstack([_x(r) for r in rows]); y=np.asarray([r["result"]=="TP" for r in rows],dtype=float)
+ mu=x.mean(0); sd=x.std(0); sd[sd==0]=1
+ z=(x-mu)/sd; w=np.zeros(x.shape[1]+1)
+ for _ in range(350):
+  p=np.asarray([_sig(float(v)) for v in w[0]+z@w[1:]])
+  e=p-y; g=np.r_[e.mean(),z.T@e/len(y)+L2*w[1:]]
+  w-=.15*g
+ def predict(row): return _sig(float(w[0]+((_x(row)-mu)/sd)@w[1:]))
+ return predict
+
+def auc(pairs):
+ p=sum(y for y,_ in pairs); n=len(pairs)-p
+ if not p or not n:return None
+ s=sorted(pairs,key=lambda z:z[1]); ranks=0.; i=0
+ while i<len(s):
+  j=i+1
+  while j<len(s) and s[j][1]==s[i][1]:j+=1
+  ranks+=((i+1+j)/2)*sum(s[k][0] for k in range(i,j)); i=j
+ return (ranks-p*(p+1)/2)/(p*n)
+
+def metrics(pairs):
+ n=len(pairs)
+ if not n:return {"n":0}
+ y=np.asarray([a for a,_ in pairs],int); p=np.asarray([b for _,b in pairs],float)
+ pred=p>=.5; tp=int(np.sum(pred&(y==1))); fp=int(np.sum(pred&(y==0)))
+ fn=int(np.sum((~pred)&(y==1))); tn=int(np.sum((~pred)&(y==0)))
+ tpr=tp/(tp+fn) if tp+fn else 0.; tnr=tn/(tn+fp) if tn+fp else 0.
+ eps=1e-12
+ ll=float(np.mean(-y*np.log(np.maximum(p,eps))-(1-y)*np.log(np.maximum(1-p,eps))))
+ return {"n":n,"positive_rate":float(y.mean()),"auc":auc(pairs),
+  "brier":float(np.mean((p-y)**2)),"logloss":ll,"accuracy":(tp+tn)/n,
+  "balanced_accuracy":(tpr+tnr)/2,"precision":tp/(tp+fp) if tp+fp else 0.,"recall":tpr}
+
+def walk_forward(rows):
+ data=[]
+ for src in rows:
+  r=dict(src); r["_created"]=_dt(r["created_at"]); r["_closed"]=_dt(r["closed_at"])
+  if r["result"] not in ("TP","SL"):continue
+  _x(r); data.append(r)
+ data.sort(key=lambda r:(r["_created"],int(r.get("id") or 0)))
+ out=[]
+ for r in data:
+  # Only actual outcomes closed before this signal was created may train it.
+  tr=[q for q in data if q["_closed"]<r["_created"]]
+  pos=sum(q["result"]=="TP" for q in tr); neg=len(tr)-pos
+  if len(tr)<MIN_ROWS or min(pos,neg)<MIN_CLASS:continue
+  out.append({"id":r.get("id"),"symbol":r["symbol"],"timeframe":r["timeframe"],
+   "direction":r["direction"],"y":int(r["result"]=="TP"),
+   "original":float(r.get("ai_prob") or 0),"candidate":fit(tr)(r),
+   "baseline":pos/len(tr)})
+ return out
+
+def _bootstrap(o,c,rounds=5000,seed=7):
+ rng=random.Random(seed); da=[]; db=[]; n=len(o)
+ for _ in range(rounds):
+  ix=[rng.randrange(n) for _ in range(n)]
+  a=[o[i] for i in ix]; b=[c[i] for i in ix]
+  aa,bb=auc(a),auc(b)
+  if aa is not None and bb is not None:da.append(bb-aa)
+  db.append(metrics(b)["brier"]-metrics(a)["brier"])
+ def ci(v):
+  v.sort(); return [v[int(.025*len(v))],v[min(len(v)-1,int(.975*len(v)))]]
+ return {"delta_auc_ci95":ci(da),"prob_auc_improved":sum(x>0 for x in da)/len(da),
+  "delta_brier_ci95":ci(db),"prob_brier_improved":sum(x<0 for x in db)/len(db)}
+
+def report(rows):
+ p=walk_forward(rows); o=[(r["y"],r["original"]) for r in p]
+ c=[(r["y"],r["candidate"]) for r in p]; b=[(r["y"],r["baseline"]) for r in p]
+ g={}
+ for r in p:g.setdefault(f'{r["symbol"]}|{r["timeframe"]}|{r["direction"]}',[]).append(r)
+ return {"source_rows":len(rows),"common_test_rows":len(p),"coverage":len(p)/len(rows) if rows else 0,
+  "original_ai":metrics(o),"candidate":metrics(c),"rolling_prevalence_baseline":metrics(b),
+  "paired_bootstrap":_bootstrap(o,c) if p else {},
+  "groups":{k:{"n":len(v),"original":metrics([(r["y"],r["original"]) for r in v]),
+   "candidate":metrics([(r["y"],r["candidate"]) for r in v])} for k,v in g.items()}}
+
+def load_read_only(url=None):
+ url=url or os.getenv("RESEARCH_DATABASE_URL","")
+ if not url:raise RuntimeError("RESEARCH_DATABASE_URL is required")
+ import psycopg
+ from psycopg.rows import dict_row
+ sql="""SELECT id,symbol,timeframe,direction,result,created_at,closed_at,ai_prob,score,features_json
+ FROM signals WHERE status='CLOSED' AND result IN ('TP','SL')
+ AND features_json IS NOT NULL ORDER BY created_at,id"""
+ with psycopg.connect(url,row_factory=dict_row,options="-c default_transaction_read_only=on") as c:
+  with c.transaction():
+   c.execute("SET TRANSACTION READ ONLY")
+   return [dict(r) for r in c.execute(sql).fetchall()]
+
+if __name__=="__main__":
+ print(json.dumps(report(load_read_only()),indent=2,ensure_ascii=False))
