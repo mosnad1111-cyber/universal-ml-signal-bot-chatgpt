@@ -32,8 +32,8 @@ class ActualOutcomeModel:
         if not self.database_url:
             self.last_error = "RESEARCH_DATABASE_URL is not configured"
             return False
-        if not force and self.predictor is not None and time.monotonic() - self.last_refresh < self.refresh_seconds:
-            return True
+        if not force and time.monotonic() - self.last_refresh < self.refresh_seconds:
+            return self.predictor is not None
 
         try:
             rows = load_read_only(self.database_url)
