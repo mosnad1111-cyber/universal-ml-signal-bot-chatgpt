@@ -262,11 +262,11 @@ class GoldAI:
             purged_rows += len(earlier_idx) - len(train_values)
             train_idx = pd.Index(train_values)
             val_idx = idx[idx >= split_time]
-        purged_candles = purged_rows
             if len(train_idx):
                 d=base.loc[train_idx].copy(); d['direction']=direction; d['_label']=labels[direction].loc[train_idx].astype(int).values; train_parts.append(d)
             if len(val_idx):
                 d=base.loc[val_idx].copy(); d['direction']=direction; d['_label']=labels[direction].loc[val_idx].astype(int).values; val_parts.append(d)
+        purged_candles = purged_rows
 
         if not train_parts or not val_parts:
             self.errors[timeframe]='insufficient_temporal_split'; return False
@@ -443,23 +443,3 @@ class GoldAI:
         yall = all_labeled['_label']
         model.fit(Xall, yall)
         metrics['deployment_training_rows'] = int(len(Xall))
-        metrics['deployment_training_candles'] = int(len(set(all_labeled.index)))
-
-        if hasattr(model, 'feature_importances_'):
-            imp=np.asarray(model.feature_importances_,dtype=float)
-            pairs=sorted(zip(FEATURES,imp),key=lambda z:z[1],reverse=True)[:10]
-            metrics['top_features']=[{'feature':k,'importance':float(v)} for k,v in pairs]
-
-        self.models[timeframe]=model; self.metrics[timeframe]=metrics
-        self.trained_at[timeframe]=time.time(); self.errors.pop(timeframe,None); return True
-
-    def probability(self, timeframe, row, direction):
-        model=self.models.get(timeframe)
-        if model is None: return None
-        vals={k:float(row.get(k,np.nan)) for k in FEATURES[:-1]}; vals['direction']=1 if direction=='BUY' else 0
-        X=pd.DataFrame([vals],columns=FEATURES)
-        if X.isna().any().any(): return None
-        try: return float(model.predict_proba(X)[0,1])
-        except Exception: return None
-
-    def info(self): return self.metrics.copy()
