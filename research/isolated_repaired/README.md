@@ -69,7 +69,7 @@ Do not enable candidate execution simply because the model can be fitted. The ol
 
 ## Historical same-signal replay — 25 December 2026
 
-The read-only source database contained **249 completed real signals** (118 TP, 131 SL). Their original recorded entry/SL/TP levels imply **+105.013R** before transaction costs (expectancy +0.422R/trade, PF 1.80). This is the actual original trade ledger, not the model validation sample.
+The read-only source database contained **249 completed real signals** (118 TP, 131 SL). Their original recorded entry/SL/TP levels imply **+105.013R** before transaction costs (expectancy +0.422R/trade, PF 1.80). This is the original trade ledger, not the model validation sample.
 
 ### Exact same-signal AI comparison
 
@@ -81,22 +81,22 @@ For the cleanest AI comparison, both models are evaluated on the **same 249 orig
 
 The candidate ranks and calibrates better on this small sample, and its recall rises, but accuracy and precision are lower. The result is **not statistically conclusive**. The second-layer model therefore remains shadow-only and must not replace the original AI.
 
-### New-copy safety rules and resulting trade impact
+### New-copy safety rules and verified historical subset
 
 The copied engine applies two separate guards before creating or activating a setup:
 
 1. It rejects stale market data at signal creation. The freshness check allows the candle's own duration plus up to three further bar intervals of source lag.
 2. It expires a pending Entry only after 48 completed market candles with no touch. An active trade has no 48-bar timeout; it remains open until TP or SL. An unresolved label at the end of available history is censored, not converted to a loss.
 
-A correction to the historical comparison is important: wall-clock elapsed time must not be used as a count of Gold market candles because weekends and market closures are not bars. For Gold, the replay uses actual observed scan-audit candle records where they exist; if older audit history is absent, the wait count is marked unknown and the record is **not** excluded based on a guessed count. BTC is continuous, so elapsed intervals can be counted as bars.
+A correction to the historical comparison is important: wall-clock elapsed time must not be used as a count of Gold market candles because weekends and market closures are not bars. For Gold, the replay uses actual observed scan-audit candle records where they exist. If older Gold audit history is absent, its Entry wait is marked **unknown** and the record is held out of the verified policy-matched set. It is not marked as a loss, a win, or a confirmed expiry. BTC is continuous, so elapsed intervals can be counted as bars.
 
-On this database, the new feed-freshness rule rejects 3 stale signal snapshots (all later SLs). The 48-bar pending rule rejects 1 BTC 5m SELL that activated after 133 actual bars (also an SL). The model/replay keeps the other **245 signals**: 118 TP and 127 SL, with **+109.013R** before transaction costs, expectancy +0.445R/trade and PF 1.86. The +4R difference versus the original ledger is solely the four excluded SL trades, not an AI prediction gain. Historical Gold wait counts remain unknown for 33 older records with no scan-audit candle history; the replay retains them rather than inventing a bar count.
+On this database, the new feed-freshness rule identifies 3 stale signal snapshots (all later SLs). The 48-bar pending rule identifies 1 BTC 5m SELL that activated after 133 actual bars (also an SL). A further 33 older Gold trades cannot be certified against the 48-bar rule because their candle-by-candle audit history is absent. Thus the **verified policy-matched subset contains 212 signals** (102 TP, 110 SL): **+94.011R** before transaction costs, expectancy +0.443R/trade and PF 1.85. It contains 144 BTC trades (74 TP, 70 SL, +78.000R) and 68 Gold trades (28 TP, 40 SL, +16.011R). The remaining 37 original records (3 stale, 1 late Entry, 33 unknown wait) are not included in this verified PnL subset. The PnL of the 212 records is a subset statistic, not a claim that the full original portfolio would have produced only this amount.
 
-On the 245 operationally retained signals, there are 172 paired out-of-sample model predictions. Candidate AUC is 0.525 versus 0.505 for original AI; Brier 0.24958 versus 0.25855; log loss 0.69229 versus 0.71165. However, candidate accuracy is 48.84% versus 53.49%, and balanced accuracy is 49.00% versus 51.43%. Bootstrap intervals still include zero. This reinforces the decision to keep the candidate in shadow mode.
+On the 212 verified signals, there are 140 paired out-of-sample predictions. Candidate AUC is 0.493 versus 0.488 for original AI; Brier 0.25165 versus 0.25286; log loss 0.69645 versus 0.69992. Candidate accuracy is 50.0% versus 56.43%, balanced accuracy 49.91% versus 51.49%, and precision 43.48% versus 50.0%. The paired bootstrap 95% intervals include zero. The restricted policy-matched sample gives no reliable evidence that the candidate is better.
 
 ### Market data coverage
 
-The old 249 original snapshots contain none of the five new microstructure fields (taker-buy ratio/imbalance, trade-count log, quote-volume log, Gold spread/ATR): historical coverage is 0/249. Binance Spot kline responses include quote volume, trade count, and taker-buy base/quote volume; the research adapter now retains these source fields rather than dropping them. Gold spread is added only when timestamp-aligned Dukascopy ASK and BID bars are both available. It is a same-candle close-price difference proxy, **not** a tick-synchronous or broker execution spread. If ASK history is unavailable, the spread feature remains missing. (Binance field definitions: [official kline documentation](https://developers.binance.com/docs/binance-spot-api-docs/rest-api/market-data-endpoints#klinecandlestick-data); Dukascopy BID/ASK source support: [dukascopy-python documentation](https://pypi.org/project/dukascopy-python/4.0.1/).)
+The old 249 original snapshots contain none of the five new microstructure fields (taker-buy ratio/imbalance, trade-count log, quote-volume log, Gold spread/ATR): historical coverage is 0/249. Binance Spot kline responses include quote volume, trade count, and taker-buy base/quote volume; the research adapter now retains these source fields rather than dropping them. Gold spread is added only when timestamp-aligned Dukascopy ASK and BID bars are both available. It is a same-candle close-price difference proxy, **not** a tick-synchronous or broker execution spread. If ASK history is unavailable, the spread feature remains missing. (Binance field definitions: [official kline documentation](https://developers.binance.com/en/docs/products/spot/rest-api/market-data-endpoints); Dukascopy BID/ASK source support: [dukascopy-python 4.0.1 documentation](https://pypi.org/project/dukascopy-python/4.0.1/).)
 
 No current spread, synthetic order-flow, or missing historical values are inserted into the old trades. New microstructure features can only be evaluated on future signals captured after the research data pipeline is running.
 
