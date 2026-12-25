@@ -213,7 +213,8 @@ class Engine:
                         continue
                     base_score = round(_score_direction(row, direction, base_prob, context), 1)
                     candidate_probs[direction] = self.outcome_model.predict(
-                        row, direction, round(float(base_prob), 3), base_score
+                        row, direction, round(float(base_prob), 3), base_score,
+                        symbol=symbol, timeframe=tf
                     )
                 diag['actual_outcome_training_rows'] = self.outcome_model.training_rows
                 diag['actual_outcome_tp_rows'] = self.outcome_model.tp_rows
