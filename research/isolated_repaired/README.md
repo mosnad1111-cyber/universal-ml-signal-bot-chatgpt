@@ -69,17 +69,39 @@ Do not enable candidate execution simply because the model can be fitted. The ol
 
 ## Historical same-signal replay — 25 December 2026
 
-The read-only source database contained 249 completed real signals (118 TP, 131 SL). The new 48-completed-candle Entry rule would have accepted 247 and expired 2 pending entries before activation. Both excluded historical entries eventually closed as SL: one Gold 1h signal waited 100 bars and one BTC 5m signal waited 133 bars. A separate freshness guard also prevents new signals from being created from stale market candles, which is relevant to the Gold weekend case.
+The read-only source database contained **249 completed real signals** (118 TP, 131 SL). Their original recorded entry/SL/TP levels imply **+105.013R** before transaction costs (expectancy +0.422R/trade, PF 1.80). This is the actual original trade ledger, not the model validation sample.
 
-On the 247 lifecycle-eligible trades, the recorded entry/SL/TP levels imply **+107.013R** before commissions, spread and slippage (118 TP, 129 SL; expectancy +0.433R/trade; profit factor 1.83). Keeping all 249 original executions instead gives +105.013R. The difference is entirely the two late-entry SLs that the new pending-entry rule would have cancelled; it is not an AI-model profit gain.
+### Exact same-signal AI comparison
 
-The actual-outcome meta-model was evaluated walk-forward on the same eligible signals, predicting each one only from earlier closed eligible trades. It produced 174 common test predictions (70.4% coverage; minimum 70 earlier trades and at least 20 per class). On those events:
+For the cleanest AI comparison, both models are evaluated on the **same 249 original signals**; a test prediction is emitted only after at least 70 earlier completed trades are available, including at least 20 TP and 20 SL. This yields 175 paired out-of-sample predictions:
 
-- Original AI: AUC 0.500, Brier 0.2580, log loss 0.7106, accuracy 54.0%, balanced accuracy 51.6%.
-- Actual-outcome candidate: AUC 0.528, Brier 0.2495, log loss 0.6921, accuracy 50.6%, balanced accuracy 50.7%.
-- Candidate precision/recall at 0.50: 47.2% / 51.9%; original AI: 52.0% / 16.0%.
-- Paired bootstrap 95% intervals for candidate-minus-original were [-0.079, +0.148] for AUC and [-0.0281, +0.0100] for Brier. Both intervals include zero.
+- Original AI: AUC 0.501, Brier 0.25735, log loss 0.70920, accuracy 54.29%, balanced accuracy 51.64%, precision 52.0%, recall 16.05%.
+- Actual-outcome meta-model: AUC 0.534, Brier 0.24909, log loss 0.69133, accuracy 53.71%, balanced accuracy 53.50%, precision 50.0%, recall 50.62%.
+- Paired bootstrap 95% interval for candidate-minus-original: AUC [-0.077, +0.145], Brier [-0.0273, +0.0099]. Both include zero.
 
-This is a mixed and not statistically conclusive result: probability ranking/calibration and recall move in the candidate's favor, while threshold accuracy, balanced accuracy and precision are lower. The candidate must remain in shadow mode; it is not evidence that it should replace the original AI.
+The candidate ranks and calibrates better on this small sample, and its recall rises, but accuracy and precision are lower. The result is **not statistically conclusive**. The second-layer model therefore remains shadow-only and must not replace the original AI.
 
-None of the 247 eligible historical snapshots contains taker-buy flow, trade-count/quote-volume, or Gold spread fields (coverage 0/247 for each optional feature). Therefore this walk-forward comparison uses the features actually saved by the original bot. The new data pipeline collects these fields for future research signals; it does not retroactively fabricate them for this sample.
+### New-copy safety rules and resulting trade impact
+
+The copied engine applies two separate guards before creating or activating a setup:
+
+1. It rejects stale market data at signal creation. The freshness check allows the candle's own duration plus up to three further bar intervals of source lag.
+2. It expires a pending Entry only after 48 completed market candles with no touch. An active trade has no 48-bar timeout; it remains open until TP or SL. An unresolved label at the end of available history is censored, not converted to a loss.
+
+A correction to the historical comparison is important: wall-clock elapsed time must not be used as a count of Gold market candles because weekends and market closures are not bars. For Gold, the replay uses actual observed scan-audit candle records where they exist; if older audit history is absent, the wait count is marked unknown and the record is **not** excluded based on a guessed count. BTC is continuous, so elapsed intervals can be counted as bars.
+
+On this database, the new feed-freshness rule rejects 3 stale signal snapshots (all later SLs). The 48-bar pending rule rejects 1 BTC 5m SELL that activated after 133 actual bars (also an SL). The model/replay keeps the other **245 signals**: 118 TP and 127 SL, with **+109.013R** before transaction costs, expectancy +0.445R/trade and PF 1.86. The +4R difference versus the original ledger is solely the four excluded SL trades, not an AI prediction gain. Historical Gold wait counts remain unknown for 33 older records with no scan-audit candle history; the replay retains them rather than inventing a bar count.
+
+On the 245 operationally retained signals, there are 172 paired out-of-sample model predictions. Candidate AUC is 0.525 versus 0.505 for original AI; Brier 0.24958 versus 0.25855; log loss 0.69229 versus 0.71165. However, candidate accuracy is 48.84% versus 53.49%, and balanced accuracy is 49.00% versus 51.43%. Bootstrap intervals still include zero. This reinforces the decision to keep the candidate in shadow mode.
+
+### Market data coverage
+
+The old 249 original snapshots contain none of the five new microstructure fields (taker-buy ratio/imbalance, trade-count log, quote-volume log, Gold spread/ATR): historical coverage is 0/249. Binance Spot kline responses include quote volume, trade count, and taker-buy base/quote volume; the research adapter now retains these source fields rather than dropping them. Gold spread is added only when timestamp-aligned Dukascopy ASK and BID bars are both available. It is a same-candle close-price difference proxy, **not** a tick-synchronous or broker execution spread. If ASK history is unavailable, the spread feature remains missing. (Binance field definitions: [official kline documentation](https://developers.binance.com/docs/binance-spot-api-docs/rest-api/market-data-endpoints#klinecandlestick-data); Dukascopy BID/ASK source support: [dukascopy-python documentation](https://pypi.org/project/dukascopy-python/4.0.1/).)
+
+No current spread, synthetic order-flow, or missing historical values are inserted into the old trades. New microstructure features can only be evaluated on future signals captured after the research data pipeline is running.
+
+### Verification status
+
+This branch remains an isolated research copy and PR #69 remains draft/unmerged. The original Render service remains configured to deploy `main`, and its last verified live deployment is the unchanged base commit `54019be43772c0f033adcbead95817c61b82725a`. No original service, production environment variable, or production database row was modified.
+
+Tests were added for provider-field retention, BID/ASK alignment, stale-feed rejection, lifecycle labels, actual-outcome runtime isolation, and R-metric aggregation. However, GitHub has not reported a CI run for the latest commits after those changes, so the latest code is **not yet fully CI-verified**. The isolated runtime also has not been deployed or paper-forward tested. Do not merge or deploy this branch until its latest CI passes, a dedicated writable research database is configured separately from the read-only source, and forward paper results are reviewed.
