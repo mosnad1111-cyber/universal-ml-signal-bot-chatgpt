@@ -5,18 +5,46 @@ import numpy as np
 
 FEATURES=("rsi","atr_pct","ret1","ret3","ret6","range","body","vol_ratio",
  "dist_ema20","dist_ema50","atr_rank","trend_strength","ctx15_trend","ctx1h_trend")
-MIN_ROWS,MIN_CLASS, L2 = 70,20,5.0
+OPTIONAL_FEATURES=("taker_buy_ratio","taker_buy_imbalance","trade_count_log",
+ "quote_volume_log","spread_atr")
+MIN_ROWS,MIN_CLASS,L2=70,20,5.0
 
 def _dt(v):
  return v if isinstance(v,datetime) else datetime.fromisoformat(str(v).replace("Z","+00:00"))
 
-def _x(r):
+def _feature_dict(r):
  f=r.get("features_json") or r.get("features") or {}
- f=json.loads(f) if isinstance(f,str) else f
+ return json.loads(f) if isinstance(f,str) else f
+
+def _optional_medians(rows):
+ values={k:[] for k in OPTIONAL_FEATURES}
+ for r in rows:
+  f=_feature_dict(r)
+  for k in OPTIONAL_FEATURES:
+   try:
+    v=float(f.get(k))
+    if math.isfinite(v): values[k].append(v)
+   except (TypeError,ValueError):
+    pass
+ return {k:(float(np.median(v)) if v else 0.0) for k,v in values.items()}
+
+def _x(r, optional_medians=None):
+ f=_feature_dict(r)
  v=[float(f.get(k,0)) for k in FEATURES]
  v += [float(str(r["direction"]).upper()=="BUY"),float(r["timeframe"]=="5m"),
        float(r["timeframe"]=="15m"),float("BTC" in str(r["symbol"]).upper()),
        float(r.get("ai_prob") or 0),float(r.get("score") or 0)/100]
+ medians=optional_medians or {k:0.0 for k in OPTIONAL_FEATURES}
+ optional=[]; missing=[]
+ for k in OPTIONAL_FEATURES:
+  try:
+   value=float(f.get(k))
+   valid=math.isfinite(value)
+  except (TypeError,ValueError):
+   value=0.0; valid=False
+  optional.append(value if valid else float(medians[k]))
+  missing.append(0.0 if valid else 1.0)
+ v += optional + missing
  x=np.asarray(v,dtype=float)
  if not np.isfinite(x).all(): raise ValueError("Non-finite snapshot for signal "+str(r.get("id")))
  return x
@@ -27,14 +55,19 @@ def _sig(v):
  return 1/(1+math.exp(-v))
 
 def fit(rows):
- x=np.vstack([_x(r) for r in rows]); y=np.asarray([r["result"]=="TP" for r in rows],dtype=float)
+ if not rows: raise ValueError("Cannot fit actual-outcome model without matured trades")
+ y=np.asarray([r["result"]=="TP" for r in rows],dtype=float)
+ if len(np.unique(y))<2: raise ValueError("Actual-outcome model requires both TP and SL examples")
+ medians=_optional_medians(rows)
+ x=np.vstack([_x(r,medians) for r in rows])
  mu=x.mean(0); sd=x.std(0); sd[sd==0]=1
  z=(x-mu)/sd; w=np.zeros(x.shape[1]+1)
  for _ in range(350):
   p=np.asarray([_sig(float(v)) for v in w[0]+z@w[1:]])
   e=p-y; g=np.r_[e.mean(),z.T@e/len(y)+L2*w[1:]]
   w-=.15*g
- def predict(row): return _sig(float(w[0]+((_x(row)-mu)/sd)@w[1:]))
+ def predict(row): return _sig(float(w[0]+((_x(row,medians)-mu)/sd)@w[1:]))
+ predict.optional_feature_medians=medians
  return predict
 
 def auc(pairs):
