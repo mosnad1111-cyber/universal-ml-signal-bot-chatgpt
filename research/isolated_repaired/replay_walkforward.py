@@ -13,25 +13,51 @@ from config import SIGNAL_LABEL_HORIZON_BARS as MAX_ENTRY_WAIT_BARS
 def _dt(v):
  return v if isinstance(v,datetime) else datetime.fromisoformat(str(v).replace("Z","+00:00"))
 
-def _entry_wait_bars(r):
- if "candle_time" not in r and "activation_candle_time" not in r:
-  return 0.0
- if not r.get("candle_time") or not r.get("activation_candle_time"):
-  return None
+def _signal_fresh_at_creation(r, max_age_bars=3):
  seconds={"5m":300,"15m":900,"1h":3600}.get(str(r.get("timeframe")))
- if not seconds:
+ if not seconds or not r.get("candle_time") or not r.get("created_at"):
   return None
  try:
-  delta=(_dt(r["activation_candle_time"])-_dt(r["candle_time"])).total_seconds()
+  age_seconds=(_dt(r["created_at"])-_dt(r["candle_time"])).total_seconds()-seconds
  except (TypeError,ValueError):
   return None
- if delta < 0:
+ # candle_time is the candle open. Allow its duration plus up to three
+ # completed-bar intervals of source lag, as enforced by market_bar_freshness().
+ return age_seconds <= max_age_bars*seconds
+
+def _entry_wait_bars(r):
+ seconds={"5m":300,"15m":900,"1h":3600}.get(str(r.get("timeframe")))
+ if not seconds or not r.get("candle_time") or not r.get("activation_candle_time"):
   return None
- return delta/seconds
+ # Crypto is continuously traded, so elapsed intervals equal completed 24/7 bars.
+ if "BTC" in str(r.get("symbol","")).upper():
+  try:
+   elapsed=(_dt(r["activation_candle_time"])-_dt(r["candle_time"])).total_seconds()
+   return max(0.0,elapsed/seconds)
+  except (TypeError,ValueError):
+   return None
+ # For Gold, use actual observed scan candle records. Do not count closed
+ # weekends as bars and do not infer missing candles from wall-clock time.
+ observed=r.get("observed_audit_bars")
+ try:
+  count=int(observed)
+  return float(count) if count>0 else None
+ except (TypeError,ValueError):
+  return None
+
+def _lifecycle_exclusion_reason(r):
+ fresh=_signal_fresh_at_creation(r)
+ if fresh is False:
+  return "stale_market_data"
+ wait=_entry_wait_bars(r)
+ if wait is not None and wait > MAX_ENTRY_WAIT_BARS:
+  return "entry_expired_48_bars"
+ return None
 
 def _eligible_for_new_lifecycle(r):
- wait=_entry_wait_bars(r)
- return wait is not None and wait <= MAX_ENTRY_WAIT_BARS
+ # Unknown historic Gold audit counts are retained rather than guessed. These
+ # rows are flagged as unknown in the report, not auto-expired.
+ return _lifecycle_exclusion_reason(r) is None
 
 def _feature_dict(r):
  f=r.get("features_json") or r.get("features") or {}
@@ -114,12 +140,12 @@ def metrics(pairs):
   "brier":float(np.mean((p-y)**2)),"logloss":ll,"accuracy":(tp+tn)/n,
   "balanced_accuracy":(tpr+tnr)/2,"precision":tp/(tp+fp) if tp+fp else 0.,"recall":tpr}
 
-def walk_forward(rows):
+def walk_forward(rows, apply_lifecycle_filters=True):
  data=[]
  for src in rows:
   r=dict(src); r["_created"]=_dt(r["created_at"]); r["_closed"]=_dt(r["closed_at"])
   if r["result"] not in ("TP","SL"):continue
-  if not _eligible_for_new_lifecycle(r):continue
+  if apply_lifecycle_filters and not _eligible_for_new_lifecycle(r):continue
   _x(r); data.append(r)
  data.sort(key=lambda r:(r["_created"],int(r.get("id") or 0)))
  out=[]
@@ -173,16 +199,38 @@ def actual_performance(rows):
   "groups":{k:summarize(v) for k,v in sorted(grouped.items())}}
 
 def report(rows):
- eligible=[r for r in rows if r.get("result") in ("TP","SL") and _eligible_for_new_lifecycle(r)]
- p=walk_forward(eligible); o=[(r["y"],r["original"]) for r in p]
- c=[(r["y"],r["candidate"]) for r in p]; b=[(r["y"],r["baseline"]) for r in p]
+ raw=[r for r in rows if r.get("result") in ("TP","SL")]
+ reasons={r.get("id"): _lifecycle_exclusion_reason(r) for r in raw}
+ eligible=[r for r in raw if reasons.get(r.get("id")) is None]
+ stale=sum(reason=="stale_market_data" for reason in reasons.values())
+ expired=sum(reason=="entry_expired_48_bars" for reason in reasons.values())
+ unknown_gold_wait=sum(
+  1 for r in eligible if "BTC" not in str(r.get("symbol","")).upper()
+  and _entry_wait_bars(r) is None
+ )
+ # Pure model comparison: exact same 249 original completed signals on both
+ # models, with only event-time history availability limiting prediction rows.
+ same_signal_p=walk_forward(raw, apply_lifecycle_filters=False)
+ same_o=[(r["y"],r["original"]) for r in same_signal_p]
+ same_c=[(r["y"],r["candidate"]) for r in same_signal_p]
+ # Operational view: the same new engine's freshness and pending-entry rules.
+ p=walk_forward(eligible, apply_lifecycle_filters=False)
+ o=[(r["y"],r["original"]) for r in p]
+ c=[(r["y"],r["candidate"]) for r in p]
+ b=[(r["y"],r["baseline"]) for r in p]
  g={}
  for r in p:g.setdefault(f'{r["symbol"]}|{r["timeframe"]}|{r["direction"]}',[]).append(r)
  optional_coverage={k:sum(1 for r in eligible if _feature_dict(r).get(k) is not None) for k in OPTIONAL_FEATURES}
- return {"source_rows":len(rows),"lifecycle_eligible_rows":len(eligible),
-  "canceled_entry_expired_rows":len(rows)-len(eligible),
+ return {"source_rows":len(raw),"lifecycle_eligible_rows":len(eligible),
+  "stale_market_data_rows":stale,"entry_expired_48_bars_rows":expired,
+  "unknown_gold_entry_wait_rows":unknown_gold_wait,
   "common_test_rows":len(p),"coverage":len(p)/len(eligible) if eligible else 0,
-  "original_ai":metrics(o),"candidate":metrics(c),"rolling_prevalence_baseline":metrics(b),
+  "same_original_signal_test_rows":len(same_signal_p),
+  "same_original_signal_original_ai":metrics(same_o),
+  "same_original_signal_candidate":metrics(same_c),
+  "same_original_signal_paired_bootstrap":_bootstrap(same_o,same_c) if same_signal_p else {},
+  "operational_original_ai":metrics(o),"operational_candidate":metrics(c),
+  "rolling_prevalence_baseline":metrics(b),
   "paired_bootstrap":_bootstrap(o,c) if p else {},
   "actual_trade_performance":actual_performance(eligible),
   "market_feature_coverage":optional_coverage,
@@ -194,10 +242,15 @@ def load_read_only(url=None):
  if not url:raise RuntimeError("RESEARCH_DATABASE_URL is required")
  import psycopg
  from psycopg.rows import dict_row
- sql="""SELECT id,symbol,timeframe,direction,result,created_at,closed_at,
- candle_time,activation_candle_time,ai_prob,score,entry,sl,tp,features_json
- FROM signals WHERE status='CLOSED' AND result IN ('TP','SL')
- AND features_json IS NOT NULL ORDER BY created_at,id"""
+ sql="""SELECT s.id,s.symbol,s.timeframe,s.direction,s.result,s.created_at,s.closed_at,
+ s.candle_time,s.activation_candle_time,s.ai_prob,s.score,s.entry,s.sl,s.tp,s.features_json,
+ (SELECT COUNT(DISTINCT a.candle_time) FROM scan_audit a
+  WHERE a.symbol=s.symbol AND a.timeframe=s.timeframe
+   AND a.candle_time::timestamptz>s.candle_time::timestamptz
+   AND a.candle_time::timestamptz<=s.activation_candle_time::timestamptz
+ ) AS observed_audit_bars
+ FROM signals s WHERE s.status='CLOSED' AND s.result IN ('TP','SL')
+ AND s.features_json IS NOT NULL ORDER BY s.created_at,s.id"""
  with psycopg.connect(url,row_factory=dict_row,options="-c default_transaction_read_only=on") as c:
   with c.transaction():
    c.execute("SET TRANSACTION READ ONLY")
