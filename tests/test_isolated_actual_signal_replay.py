@@ -1,6 +1,6 @@
 import unittest
 from datetime import datetime,timedelta,timezone
-from research.isolated_repaired.replay_walkforward import auc,walk_forward
+from research.isolated_repaired.replay_walkforward import actual_performance,auc,walk_forward
 
 class ActualSignalReplayTests(unittest.TestCase):
  def _rows(self,count=100):
@@ -23,5 +23,16 @@ class ActualSignalReplayTests(unittest.TestCase):
   self.assertAlmostEqual(auc([(1,.9),(0,.1)]),1.)
   self.assertAlmostEqual(auc([(1,.5),(0,.5)]),.5)
   self.assertIsNone(auc([(1,.9),(1,.8)]))
+ def test_actual_r_is_calculated_from_real_entry_sl_tp_levels(self):
+  rows=[
+   {"symbol":"BINANCE:BTCUSDT","timeframe":"5m","direction":"BUY","result":"TP","entry":100,"sl":99,"tp":102},
+   {"symbol":"TVC:GOLD","timeframe":"5m","direction":"SELL","result":"SL","entry":100,"sl":101,"tp":98},
+  ]
+  report=actual_performance(rows)
+  self.assertEqual(report["overall"]["trades"],2)
+  self.assertEqual(report["overall"]["tp"],1)
+  self.assertEqual(report["overall"]["sl"],1)
+  self.assertAlmostEqual(report["overall"]["net_r"],1.0)
+  self.assertAlmostEqual(report["overall"]["profit_factor"],2.0)
 
 if __name__=="__main__":unittest.main()
