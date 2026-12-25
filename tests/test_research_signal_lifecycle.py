@@ -67,6 +67,19 @@ class SignalLifecycleTests(unittest.TestCase):
         labels = _label_direction(frame, 1, 48, rr=2.0, divisor=3.6, sl_atr_mult=1.15)
         self.assertTrue(np.isnan(labels.iloc[0]))
 
+    def test_live_higher_timeframe_direction_gate_applies_to_baseline_labels(self):
+        frame = make_bars(65)
+        frame["ctx15_trend"] = 1.0
+        frame["ctx1h_trend"] = 1.0
+        frame.iloc[1, frame.columns.get_loc("High")] = 100.1
+        frame.iloc[1, frame.columns.get_loc("Low")] = 99.9
+        frame.iloc[55, frame.columns.get_loc("High")] = 102.4
+        frame.iloc[55, frame.columns.get_loc("Low")] = 100.2
+        sell_labels = _label_direction(
+            frame, 0, 48, rr=2.0, divisor=3.6, sl_atr_mult=1.15, timeframe="5m"
+        )
+        self.assertTrue(np.isnan(sell_labels.iloc[0]))
+
 
 class MarketFreshnessTests(unittest.TestCase):
     def test_weekend_stale_gold_candle_is_rejected(self):
