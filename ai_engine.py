@@ -59,11 +59,12 @@ def _label_direction(x, direction, horizon, rr=2.0, divisor=3.6, sl_atr_mult=1.1
                 ctx1h if timeframe == '15m' else 0
             )
         )
-        if strategy != 'baseline':
-            if context_trend > 0 and not is_buy:
-                continue
-            if context_trend < 0 and is_buy:
-                continue
+        # Match decision.build_setup(): the higher-timeframe context
+        # direction filter applies to every strategy, including baseline.
+        if context_trend > 0 and not is_buy:
+            continue
+        if context_trend < 0 and is_buy:
+            continue
 
         if strategy == 'baseline':
             if is_buy:
