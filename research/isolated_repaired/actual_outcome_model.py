@@ -8,7 +8,9 @@ import os
 import time
 from datetime import datetime, timezone
 
-from .replay_walkforward import MIN_CLASS, MIN_ROWS, _dt, _x, fit, load_read_only
+from .replay_walkforward import (
+    MIN_CLASS, MIN_ROWS, _dt, _eligible_for_new_lifecycle, fit, load_read_only
+)
 
 
 class ActualOutcomeModel:
@@ -42,6 +44,7 @@ class ActualOutcomeModel:
                 if row.get("closed_at") and _dt(row["closed_at"]) < current
                 and row.get("result") in ("TP", "SL")
                 and row.get("features_json") is not None
+                and _eligible_for_new_lifecycle(row)
             ]
             self.training_rows = len(matured)
             self.tp_rows = sum(row["result"] == "TP" for row in matured)
