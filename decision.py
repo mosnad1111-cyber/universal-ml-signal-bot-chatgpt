@@ -170,4 +170,4 @@ def build_setup(df, probs, rr=2.0, divisor=3.6, sl_atr_mult=1.15,
             'entry': _round_price(entry), 'sl': _round_price(sl), 'tp': _round_price(tp),
             'risk': _round_price(risk), 'candle_time': r.name.isoformat(),
             'reference_close': _round_price(close), 'atr': _round_price(atr),
-            'features': {k: float(r[k]) for k in r.index if k in ai_engine.FEATURES}}
+            'features': {k: float(r[k]) for k in r.index if k in (ai_engine.FEATURES + getattr(ai_engine, 'RESEARCH_MARKET_FEATURES', [])) and pd.notna(r[k])}}
