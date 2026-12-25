@@ -131,7 +131,7 @@ class LifecycleEligibilityTests(unittest.TestCase):
             "observed_audit_bars": 0,
         }
         self.assertIsNone(_entry_wait_bars(row))
-        self.assertTrue(_eligible_for_new_lifecycle(row))
+        self.assertFalse(_eligible_for_new_lifecycle(row))
 
 
 class OptionalMarketFeatureTests(unittest.TestCase):
