@@ -163,7 +163,7 @@ class Engine:
             diag['reject']=f'exception:{type(exc).__name__}:{exc}'; self.last_diagnostics[key]=diag; raise
 
     def _evaluate_pending_scan_audit(self, symbol, timeframe, frame):
-        """Resolve research-only shadow candidates using completed OHLC bars."""
+        """Resolve shadow candidates using the same two-phase lifecycle as live signals."""
         horizon = max(1, int(SIGNAL_LABEL_HORIZON_BARS))
         completed = frame.iloc[:-1] if len(frame) > 1 else frame.iloc[0:0]
         if completed.empty:
@@ -177,42 +177,56 @@ class Engine:
             try:
                 item = dict(raw_item)
                 signal_time = pd.Timestamp(item['candle_time'])
-                pos = completed.index.get_indexer([signal_time])[0]
-                if pos < 0:
+                future = completed.loc[completed.index > signal_time]
+                if future.empty:
                     continue
-                future = completed.iloc[pos + 1:pos + 1 + horizon]
+                entry_window = future.iloc[:horizon]
                 for direction in ('BUY', 'SELL'):
                     prefix = direction.lower()
                     entry = item.get(f'{prefix}_entry')
                     if entry is None or item.get(f'{prefix}_outcome') is not None:
                         continue
-                    sl = float(item[f'{prefix}_sl']); tp = float(item[f'{prefix}_tp']); entry = float(entry)
-                    activated = False
+                    entry = float(entry)
+                    sl = float(item[f'{prefix}_sl'])
+                    tp = float(item[f'{prefix}_tp'])
+                    touches = entry_window[
+                        (entry_window['Low'] <= entry) & (entry_window['High'] >= entry)
+                    ]
+                    if touches.empty:
+                        # A pending setup is only expired after 48 complete
+                        # bars have passed. It is not labelled a loss.
+                        if len(entry_window) >= horizon:
+                            self.db.resolve_scan_audit_candidate(
+                                item['id'], direction, 'NO_ENTRY', horizon
+                            )
+                        continue
+
+                    activation_time = touches.index[0]
+                    after_activation = future.loc[future.index >= activation_time]
                     outcome = None
                     evaluated = 0
-                    for _, bar in future.iterrows():
+                    for candle_time, bar in after_activation.iterrows():
                         evaluated += 1
-                        high = float(bar['High']); low = float(bar['Low'])
-                        if not activated:
-                            if low <= entry <= high:
-                                activated = True
-                                # Entry/exit ordering inside one OHLC bar is unknowable.
-                                if (low <= sl if direction == 'BUY' else high >= sl) or (high >= tp if direction == 'BUY' else low <= tp):
-                                    outcome = 'SL'
-                                    break
+                        high = float(bar['High'])
+                        low = float(bar['Low'])
+                        if candle_time == activation_time:
+                            # Entry and exit order cannot be recovered from OHLC.
+                            outcome = self._activation_bar_exit(
+                                direction, high, low, sl, tp
+                            )
+                            if outcome:
+                                break
                             continue
-                        hit_sl = low <= sl if direction == 'BUY' else high >= sl
-                        hit_tp = high >= tp if direction == 'BUY' else low <= tp
-                        if hit_sl:
-                            outcome = 'SL'
+                        outcome = self._bar_exit(direction, high, low, sl, tp)
+                        if outcome:
                             break
-                        if hit_tp:
-                            outcome = 'TP'
-                            break
-                    if outcome is None and len(future) >= horizon:
-                        outcome = 'TIMEOUT' if activated else 'NO_ENTRY'
+
+                    # An activated trade with no observed TP/SL remains open;
+                    # never manufacture a TIMEOUT from the 48-bar entry window.
                     if outcome is not None:
-                        self.db.resolve_scan_audit_candidate(item['id'], direction, outcome, evaluated)
+                        self.db.resolve_scan_audit_candidate(
+                            item['id'], direction, outcome, evaluated
+                        )
             except Exception as exc:
                 print(f"[scan-audit] resolve failed id={item.get('id')}: {type(exc).__name__}: {exc}", flush=True)
 
@@ -288,8 +302,23 @@ class Engine:
                     if s['status']=='WAITING':
                         after=pd.Timestamp(s['candle_time'])
                         pending=df.loc[df.index > after]
-                        touched=pending[(pending['Low'] <= float(s['entry'])) & (pending['High'] >= float(s['entry']))]
+                        entry_horizon=max(1,int(SIGNAL_LABEL_HORIZON_BARS))
+                        entry_window=pending.iloc[:entry_horizon]
+                        touched=entry_window[
+                            (entry_window['Low'] <= float(s['entry'])) &
+                            (entry_window['High'] >= float(s['entry']))
+                        ]
                         if touched.empty:
+                            # Do not expire on an incomplete 48th candle.
+                            # Only complete candles consume the pending-entry budget.
+                            completed_pending=completed.loc[completed.index > after]
+                            if len(completed_pending) >= entry_horizon:
+                                self.db.cancel(s['id'],'ENTRY_EXPIRED_48_BARS')
+                                self.send(
+                                    f'⌛ <b>انتهت صلاحية انتظار الدخول — {asset["label"]}</b>\\n'
+                                    f'لم يصل السعر إلى مستوى الدخول خلال {entry_horizon} شمعة مكتملة؛ '
+                                    'أُلغيت الإشارة دون تسجيلها كصفقة خاسرة.'
+                                )
                             continue
                         activation_time=touched.index[0]
                         self.db.activate(s['id'],s['entry'],activation_time.isoformat())
