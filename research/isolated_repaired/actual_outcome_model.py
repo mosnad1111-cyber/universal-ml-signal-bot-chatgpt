@@ -69,7 +69,7 @@ class ActualOutcomeModel:
             return False
 
     @staticmethod
-    def _snapshot(row, direction, ai_prob, score):
+    def _snapshot(row, direction, ai_prob, score, symbol=None, timeframe=None):
         keys = (
             "rsi", "atr_pct", "ret1", "ret3", "ret6", "range", "body",
             "vol_ratio", "dist_ema20", "dist_ema50", "atr_rank",
@@ -88,20 +88,22 @@ class ActualOutcomeModel:
             except (TypeError, ValueError):
                 continue
         return {
-            "symbol": str(row.get("symbol") or ""),
-            "timeframe": str(row.get("timeframe") or ""),
+            "symbol": str(symbol or row.get("symbol") or ""),
+            "timeframe": str(timeframe or row.get("timeframe") or ""),
             "direction": direction,
             "ai_prob": float(ai_prob),
             "score": float(score),
             "features_json": features,
         }
 
-    def predict(self, row, direction, ai_prob, score):
+    def predict(self, row, direction, ai_prob, score, symbol=None, timeframe=None):
         """Predict the next setup; original AI probability/score are inputs."""
         if not self.refresh():
             return None
         try:
-            snapshot = self._snapshot(row, direction, ai_prob, score)
+            snapshot = self._snapshot(
+                row, direction, ai_prob, score, symbol=symbol, timeframe=timeframe
+            )
             return float(self.predictor(snapshot))
         except Exception as exc:
             self.last_error = f"prediction {type(exc).__name__}: {exc}"
