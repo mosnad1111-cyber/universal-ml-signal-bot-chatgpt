@@ -52,9 +52,16 @@ class ActualOutcomeRuntimeTests(unittest.TestCase):
             self.assertEqual(model.tp_rows, 50)
             self.assertEqual(model.sl_rows, 50)
             prediction = model.predict(
-                rows[1]["features_json"], "BUY", 0.65, 70.0
+                rows[1]["features_json"], "BUY", 0.65, 70.0,
+                symbol="BINANCE:BTCUSDT", timeframe="5m"
             )
             self.assertIsNotNone(prediction)
+            snapshot = model._snapshot(
+                rows[1]["features_json"], "BUY", 0.65, 70.0,
+                symbol="BINANCE:BTCUSDT", timeframe="5m"
+            )
+            self.assertEqual(snapshot["symbol"], "BINANCE:BTCUSDT")
+            self.assertEqual(snapshot["timeframe"], "5m")
             self.assertGreaterEqual(prediction, 0.0)
             self.assertLessEqual(prediction, 1.0)
             read.assert_called_once_with("postgresql://readonly@source/recovery")
