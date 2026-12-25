@@ -21,7 +21,7 @@ CONTEXT_FEATURES = [
 FEATURES = BASE_FEATURES + CONTEXT_FEATURES + ['direction']
 
 
-def _label_direction(x, direction, horizon, rr=2.0, divisor=3.6, sl_atr_mult=1.15, strategy='baseline', timeframe=None):
+def _label_direction(x, direction, horizon, rr=2.0, divisor=3.6, sl_atr_mult=1.15, strategy='baseline', timeframe=None, resolved_positions=None):
     """Match the live signal lifecycle: wait for Entry, then hold until TP/SL.
 
     Entry is allowed during the first horizon completed candles after the
@@ -116,6 +116,8 @@ def _label_direction(x, direction, horizon, rr=2.0, divisor=3.6, sl_atr_mult=1.1
         hit_activation_tp = high[activation_j] >= target if is_buy else low[activation_j] <= target
         if hit_activation_sl or hit_activation_tp:
             y[i] = 0
+            if resolved_positions is not None:
+                resolved_positions[i] = activation_j
             continue
 
         # Phase 2: after activation, the live trade has no 48-bar expiry.
@@ -124,9 +126,13 @@ def _label_direction(x, direction, horizon, rr=2.0, divisor=3.6, sl_atr_mult=1.1
             hit_target = high[j] >= target if is_buy else low[j] <= target
             if hit_stop:
                 y[i] = 0
+                if resolved_positions is not None:
+                    resolved_positions[i] = j
                 break
             if hit_target:
                 y[i] = 1
+                if resolved_positions is not None:
+                    resolved_positions[i] = j
                 break
     return pd.Series(y, index=x.index)
 
@@ -147,7 +153,14 @@ class GoldAI:
         # Exactly 48 completed candles are allowed for a pending Entry.
         # Once activated, labels remain open until TP or SL, matching the monitor.
         horizon = max(1, int(SIGNAL_LABEL_HORIZON_BARS))
-        labels = {d: _label_direction(x, d, horizon, rr, divisor, sl_atr_mult, strategy, timeframe) for d in (1, 0)}
+        resolved_positions = {d: {} for d in (1, 0)}
+        labels = {
+            d: _label_direction(
+                x, d, horizon, rr, divisor, sl_atr_mult, strategy, timeframe,
+                resolved_positions=resolved_positions[d]
+            )
+            for d in (1, 0)
+        }
         base = x[FEATURES[:-1]].copy()
         base_valid = base.notna().all(axis=1)
 
@@ -232,18 +245,24 @@ class GoldAI:
             self.errors[timeframe] = 'invalid_temporal_split'; return False
         split_time = all_valid_idx[split_pos]
 
-        # Purge training samples whose forward outcome window could overlap the
-        # validation period. Use the full candle index (not only labeled rows).
+        # Purge any training label whose actual Entry-to-exit lifecycle reaches
+        # the validation boundary. Active trades have no fixed exit horizon,
+        # so a 48-candle purge would leak future TP/SL outcomes.
         split_loc = int(x.index.get_indexer([split_time])[0])
-        purge_loc = max(0, split_loc - horizon)
-        purge_time = x.index[purge_loc]
-        purged_candles = max(0, split_loc - purge_loc)
-
+        candle_positions = {stamp: pos for pos, stamp in enumerate(x.index)}
         train_parts=[]; val_parts=[]
+        purged_rows = 0
         for direction in (1, 0):
             idx = base.index[valid_by_direction[direction]]
-            train_idx = idx[idx < purge_time]
+            earlier_idx = idx[idx < split_time]
+            train_values = [
+                stamp for stamp in earlier_idx
+                if resolved_positions[direction].get(candle_positions[stamp], len(x)) < split_loc
+            ]
+            purged_rows += len(earlier_idx) - len(train_values)
+            train_idx = pd.Index(train_values)
             val_idx = idx[idx >= split_time]
+        purged_candles = purged_rows
             if len(train_idx):
                 d=base.loc[train_idx].copy(); d['direction']=direction; d['_label']=labels[direction].loc[train_idx].astype(int).values; train_parts.append(d)
             if len(val_idx):
