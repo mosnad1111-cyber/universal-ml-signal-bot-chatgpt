@@ -60,8 +60,9 @@ def _lifecycle_exclusion_reason(r):
  return None
 
 def _eligible_for_new_lifecycle(r):
- # Unknown historic Gold audit counts are retained rather than guessed. These
- # rows are flagged as unknown in the report, not auto-expired.
+ # Only records with verifiable source freshness and entry-wait duration are
+ # admitted to the policy-matched set. Unknown historic Gold waits are held
+ # out of this set, never treated as either a win, loss, or confirmed expiry.
  return _lifecycle_exclusion_reason(r) is None
 
 def _feature_dict(r):
