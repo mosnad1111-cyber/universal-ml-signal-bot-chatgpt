@@ -6,7 +6,8 @@ import pandas as pd
 from ai_engine import _label_direction
 from engine import market_bar_freshness
 from research.isolated_repaired.replay_walkforward import (
-    OPTIONAL_FEATURES, _optional_medians, _x, fit
+    OPTIONAL_FEATURES, _eligible_for_new_lifecycle, _entry_wait_bars,
+    _optional_medians, _x, fit
 )
 
 
@@ -84,6 +85,40 @@ class MarketFreshnessTests(unittest.TestCase):
             now="2026-12-25T12:07:00+00:00",
         )
         self.assertTrue(result["fresh"])
+
+
+class LifecycleEligibilityTests(unittest.TestCase):
+    def test_old_signal_candle_is_rejected_as_stale_at_creation(self):
+        row = {
+            "symbol": "TVC:GOLD", "timeframe": "1h",
+            "candle_time": "2026-11-20T21:00:00+00:00",
+            "created_at": "2026-11-23T00:00:53+00:00",
+            "activation_candle_time": "2026-11-25T01:00:00+00:00",
+            "observed_audit_bars": 14,
+        }
+        self.assertFalse(_eligible_for_new_lifecycle(row))
+        self.assertEqual(_entry_wait_bars(row), 14.0)
+
+    def test_48_bar_expiry_counts_continuous_btc_candles(self):
+        row = {
+            "symbol": "BINANCE:BTCUSDT", "timeframe": "5m",
+            "candle_time": "2026-12-20T02:00:00+00:00",
+            "created_at": "2026-12-20T02:06:16+00:00",
+            "activation_candle_time": "2026-12-20T13:05:00+00:00",
+        }
+        self.assertEqual(_entry_wait_bars(row), 133.0)
+        self.assertFalse(_eligible_for_new_lifecycle(row))
+
+    def test_unknown_gold_history_is_not_mistaken_for_48_elapsed_bars(self):
+        row = {
+            "symbol": "TVC:GOLD", "timeframe": "1h",
+            "candle_time": "2026-11-10T10:00:00+00:00",
+            "created_at": "2026-11-10T10:05:00+00:00",
+            "activation_candle_time": "2026-11-13T10:00:00+00:00",
+            "observed_audit_bars": 0,
+        }
+        self.assertIsNone(_entry_wait_bars(row))
+        self.assertTrue(_eligible_for_new_lifecycle(row))
 
 
 class OptionalMarketFeatureTests(unittest.TestCase):
