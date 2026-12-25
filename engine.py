@@ -1,3 +1,4 @@
+import os
 import time
 import threading
 import traceback
@@ -6,12 +7,40 @@ import pandas as pd
 from config import *
 from market import fetch, add_features, confirmed_pivots
 from ai_engine import GoldAI
-from decision import build_setup
+from decision import build_setup, _score_direction
 from db import DB
+from research.isolated_repaired.actual_outcome_model import ActualOutcomeModel
 
 class Engine:
     def __init__(self, send):
         self.send = send
+        research_runtime = os.getenv('RESEARCH_RUNTIME', 'false').strip().lower() in ('1', 'true', 'yes', 'on')
+        self.outcome_model = None
+        self.apply_actual_outcome_model = False
+        if research_runtime:
+            read_url = os.getenv('RESEARCH_DATABASE_URL', '').strip()
+            write_url = os.getenv('RESEARCH_WRITE_DATABASE_URL', '').strip()
+            if not read_url or not write_url:
+                raise RuntimeError(
+                    'RESEARCH_RUNTIME requires separate RESEARCH_DATABASE_URL (read-only source) '
+                    'and RESEARCH_WRITE_DATABASE_URL (isolated writable research database).'
+                )
+            if read_url.rstrip('/') == write_url.rstrip('/'):
+                raise RuntimeError('Research source and write databases must be different.')
+            # DB uses DATABASE_URL for all writable signal/audit tables. Pin it
+            # to the isolated research DB before constructing DB; historical
+            # outcomes are loaded only through the read-only adapter.
+            os.environ['DATABASE_URL'] = write_url
+            self.outcome_model = ActualOutcomeModel(read_url)
+            self.apply_actual_outcome_model = (
+                os.getenv('RESEARCH_APPLY_ACTUAL_OUTCOME_MODEL', 'false').strip().lower()
+                in ('1', 'true', 'yes', 'on')
+            )
+        elif os.getenv('DATABASE_URL', '').strip():
+            raise RuntimeError(
+                'Safety stop: this research branch refuses DATABASE_URL unless '
+                'RESEARCH_RUNTIME=true and a distinct RESEARCH_WRITE_DATABASE_URL is set.'
+            )
         self.db = DB(DB_PATH)
         self.ai = {a['symbol']: GoldAI() for a in ASSETS.values()}
         # Retire only the legacy BTC 1h paper experiment; live signals remain untouched.
@@ -122,6 +151,39 @@ class Engine:
                 t15=ctx.get('15m',{}).get('trend',0); t1h=ctx.get('1h',{}).get('trend',0); context['trend']=1 if t15>0 and t1h>0 else (-1 if t15<0 and t1h<0 else 0)
             elif tf=='15m': context['trend']=ctx.get('1h',{}).get('trend',0)
             diag['context_trend']=context['trend']
+
+            # The actual-outcome model is a second layer trained only on
+            # previously closed real signals from the read-only source DB.
+            # Its predictions are shadow diagnostics unless the isolated
+            # research runtime explicitly enables candidate execution.
+            candidate_probs = {}
+            if self.outcome_model is not None:
+                for direction in ('BUY', 'SELL'):
+                    base_prob = probs.get(direction)
+                    if base_prob is None:
+                        candidate_probs[direction] = None
+                        continue
+                    base_score = round(_score_direction(row, direction, base_prob, context), 1)
+                    candidate_probs[direction] = self.outcome_model.predict(
+                        row, direction, round(float(base_prob), 3), base_score
+                    )
+                diag['actual_outcome_training_rows'] = self.outcome_model.training_rows
+                diag['actual_outcome_tp_rows'] = self.outcome_model.tp_rows
+                diag['actual_outcome_sl_rows'] = self.outcome_model.sl_rows
+                diag['actual_outcome_model_error'] = self.outcome_model.last_error
+                diag['actual_outcome_ai'] = {
+                    k: (round(v, 4) if v is not None else None)
+                    for k, v in candidate_probs.items()
+                }
+                if self.apply_actual_outcome_model:
+                    if not any(v is not None for v in candidate_probs.values()):
+                        diag['reject'] = 'actual_outcome_model_not_ready'
+                        self.last_diagnostics[key] = diag
+                        return None
+                    probs = candidate_probs
+                    diag['probability_source'] = 'actual_outcome_meta_model'
+                else:
+                    diag['probability_source'] = 'original_xgboost_shadow'
 
             # Build both directional shadow candidates independently of live
             # acceptance filters. These are research-only and never create trades.
