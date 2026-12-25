@@ -4,6 +4,7 @@ import numpy as np
 import pandas as pd
 
 from ai_engine import _label_direction
+from engine import market_bar_freshness
 from research.isolated_repaired.replay_walkforward import (
     OPTIONAL_FEATURES, _optional_medians, _x, fit
 )
@@ -64,6 +65,25 @@ class SignalLifecycleTests(unittest.TestCase):
         frame.iloc[1, frame.columns.get_loc("Low")] = 99.9
         labels = _label_direction(frame, 1, 48, rr=2.0, divisor=3.6, sl_atr_mult=1.15)
         self.assertTrue(np.isnan(labels.iloc[0]))
+
+
+class MarketFreshnessTests(unittest.TestCase):
+    def test_weekend_stale_gold_candle_is_rejected(self):
+        result = market_bar_freshness(
+            "2026-11-20T21:00:00+00:00",
+            "1h",
+            now="2026-11-23T00:00:00+00:00",
+        )
+        self.assertFalse(result["fresh"])
+        self.assertGreater(result["age_seconds"], result["limit_seconds"])
+
+    def test_recent_completed_candle_is_fresh(self):
+        result = market_bar_freshness(
+            "2026-12-25T12:00:00+00:00",
+            "5m",
+            now="2026-12-25T12:07:00+00:00",
+        )
+        self.assertTrue(result["fresh"])
 
 
 class OptionalMarketFeatureTests(unittest.TestCase):
