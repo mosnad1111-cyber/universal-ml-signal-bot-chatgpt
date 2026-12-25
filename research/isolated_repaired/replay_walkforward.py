@@ -125,14 +125,42 @@ def _bootstrap(o,c,rounds=5000,seed=7):
  return {"delta_auc_ci95":ci(da),"prob_auc_improved":sum(x>0 for x in da)/len(da),
   "delta_brier_ci95":ci(db),"prob_brier_improved":sum(x<0 for x in db)/len(db)}
 
+def actual_performance(rows):
+ grouped={}
+ for r in rows:
+  try:
+   entry=float(r["entry"]); stop=float(r["sl"]); target=float(r["tp"])
+   risk=abs(entry-stop)
+   if not math.isfinite(risk) or risk<=0: continue
+   realized=abs(target-entry)/risk if r["result"]=="TP" else -1.0
+  except (KeyError,TypeError,ValueError):
+   continue
+  asset="BTC" if "BTC" in str(r["symbol"]).upper() else "Gold"
+  key=f"{asset}|{r['timeframe']}|{r['direction']}"
+  grouped.setdefault(key,[]).append(realized)
+ def summarize(values):
+  wins=[v for v in values if v>0]
+  losses=[v for v in values if v<0]
+  gross_profit=sum(wins); gross_loss=-sum(losses)
+  return {"trades":len(values),"tp":len(wins),"sl":len(losses),
+   "win_rate":len(wins)/len(values) if values else 0.0,
+   "net_r":sum(values),"expectancy_r":sum(values)/len(values) if values else 0.0,
+   "profit_factor":gross_profit/gross_loss if gross_loss else None}
+ all_values=[v for values in grouped.values() for v in values]
+ return {"overall":summarize(all_values),
+  "groups":{k:summarize(v) for k,v in sorted(grouped.items())}}
+
 def report(rows):
  p=walk_forward(rows); o=[(r["y"],r["original"]) for r in p]
  c=[(r["y"],r["candidate"]) for r in p]; b=[(r["y"],r["baseline"]) for r in p]
  g={}
  for r in p:g.setdefault(f'{r["symbol"]}|{r["timeframe"]}|{r["direction"]}',[]).append(r)
+ optional_coverage={k:sum(1 for r in rows if _feature_dict(r).get(k) is not None) for k in OPTIONAL_FEATURES}
  return {"source_rows":len(rows),"common_test_rows":len(p),"coverage":len(p)/len(rows) if rows else 0,
   "original_ai":metrics(o),"candidate":metrics(c),"rolling_prevalence_baseline":metrics(b),
   "paired_bootstrap":_bootstrap(o,c) if p else {},
+  "actual_trade_performance":actual_performance(rows),
+  "market_feature_coverage":optional_coverage,
   "groups":{k:{"n":len(v),"original":metrics([(r["y"],r["original"]) for r in v]),
    "candidate":metrics([(r["y"],r["candidate"]) for r in v])} for k,v in g.items()}}
 
@@ -141,7 +169,7 @@ def load_read_only(url=None):
  if not url:raise RuntimeError("RESEARCH_DATABASE_URL is required")
  import psycopg
  from psycopg.rows import dict_row
- sql="""SELECT id,symbol,timeframe,direction,result,created_at,closed_at,ai_prob,score,features_json
+ sql="""SELECT id,symbol,timeframe,direction,result,created_at,closed_at,ai_prob,score,entry,sl,tp,features_json
  FROM signals WHERE status='CLOSED' AND result IN ('TP','SL')
  AND features_json IS NOT NULL ORDER BY created_at,id"""
  with psycopg.connect(url,row_factory=dict_row,options="-c default_transaction_read_only=on") as c:
