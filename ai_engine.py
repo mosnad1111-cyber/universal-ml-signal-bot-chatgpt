@@ -434,13 +434,31 @@ class GoldAI:
         metrics['directional_pr_auc_sides'] = len(directional_pr_values)
 
         # Keep the chronological holdout metrics above untouched, but refit the
-        # deployment model on every label that is already fully observable at this
-        # training timestamp. _label_direction leaves the most recent horizon
-        # candles unlabeled, so these outcomes have matured and do not leak future
-        # information. Previously the live/WF model discarded the newest 20% of
-        # available history after using it only for validation.
+        # deployment model only on labels whose complete Entry-to-TP/SL lifecycle
+        # resolved before the end of the available data. The lifecycle-aware purge
+        # above prevents any training outcome from crossing the validation boundary.
         all_labeled = pd.concat([train, val]).sort_index(kind='stable')
         Xall = all_labeled[FEATURES]
         yall = all_labeled['_label']
         model.fit(Xall, yall)
         metrics['deployment_training_rows'] = int(len(Xall))
+        metrics['deployment_training_candles'] = int(len(set(all_labeled.index)))
+
+        if hasattr(model, 'feature_importances_'):
+            imp=np.asarray(model.feature_importances_,dtype=float)
+            pairs=sorted(zip(FEATURES,imp),key=lambda z:z[1],reverse=True)[:10]
+            metrics['top_features']=[{'feature':k,'importance':float(v)} for k,v in pairs]
+
+        self.models[timeframe]=model; self.metrics[timeframe]=metrics
+        self.trained_at[timeframe]=time.time(); self.errors.pop(timeframe,None); return True
+
+    def probability(self, timeframe, row, direction):
+        model=self.models.get(timeframe)
+        if model is None: return None
+        vals={k:float(row.get(k,np.nan)) for k in FEATURES[:-1]}; vals['direction']=1 if direction=='BUY' else 0
+        X=pd.DataFrame([vals],columns=FEATURES)
+        if X.isna().any().any(): return None
+        try: return float(model.predict_proba(X)[0,1])
+        except Exception: return None
+
+    def info(self): return self.metrics.copy()
