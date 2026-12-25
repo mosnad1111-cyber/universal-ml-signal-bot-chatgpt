@@ -42,6 +42,14 @@ class DirectionalAucDiagnosticsTests(unittest.TestCase):
 
         def labels_for_direction(x, direction, *args, **kwargs):
             labels = (x["ema9"] > 0).astype(float)
+            # The mocked labeler represents a one-candle outcome lifecycle.
+            # Populate the real-time resolution positions consumed by the
+            # lifecycle-aware temporal purge in GoldAI.fit().
+            resolved_positions = kwargs.get("resolved_positions")
+            if resolved_positions is not None:
+                resolved_positions.update({
+                    position: position + 1 for position in range(len(x))
+                })
             return pd.Series(labels.to_numpy(), index=x.index)
 
         model = ai_engine.GoldAI()
