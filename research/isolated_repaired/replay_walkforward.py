@@ -50,6 +50,11 @@ def _lifecycle_exclusion_reason(r):
  if fresh is False:
   return "stale_market_data"
  wait=_entry_wait_bars(r)
+ # Synthetic unit-test rows without lifecycle timestamps are allowed. Actual
+ # historical rows must have a verifiable wait count before entering the
+ # policy-matched training/test sample.
+ if wait is None and ("candle_time" in r or "activation_candle_time" in r):
+  return "entry_wait_unknown"
  if wait is not None and wait > MAX_ENTRY_WAIT_BARS:
   return "entry_expired_48_bars"
  return None
@@ -204,10 +209,7 @@ def report(rows):
  eligible=[r for r in raw if reasons.get(r.get("id")) is None]
  stale=sum(reason=="stale_market_data" for reason in reasons.values())
  expired=sum(reason=="entry_expired_48_bars" for reason in reasons.values())
- unknown_gold_wait=sum(
-  1 for r in eligible if "BTC" not in str(r.get("symbol","")).upper()
-  and _entry_wait_bars(r) is None
- )
+ unknown_wait=sum(reason=="entry_wait_unknown" for reason in reasons.values())
  # Pure model comparison: exact same 249 original completed signals on both
  # models, with only event-time history availability limiting prediction rows.
  same_signal_p=walk_forward(raw, apply_lifecycle_filters=False)
@@ -223,7 +225,7 @@ def report(rows):
  optional_coverage={k:sum(1 for r in eligible if _feature_dict(r).get(k) is not None) for k in OPTIONAL_FEATURES}
  return {"source_rows":len(raw),"lifecycle_eligible_rows":len(eligible),
   "stale_market_data_rows":stale,"entry_expired_48_bars_rows":expired,
-  "unknown_gold_entry_wait_rows":unknown_gold_wait,
+  "entry_wait_unknown_rows":unknown_wait,
   "common_test_rows":len(p),"coverage":len(p)/len(eligible) if eligible else 0,
   "same_original_signal_test_rows":len(same_signal_p),
   "same_original_signal_original_ai":metrics(same_o),
