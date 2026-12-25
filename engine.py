@@ -12,6 +12,34 @@ from decision import build_setup, _score_direction
 from db import DB
 from research.isolated_repaired.actual_outcome_model import ActualOutcomeModel
 
+
+def market_bar_freshness(last_bar_open, timeframe, now=None, max_age_bars=3):
+    """Check latest provider candle age; fail closed on stale/out-of-order data."""
+    seconds = {'5m': 300, '15m': 900, '1h': 3600}.get(timeframe)
+    if seconds is None:
+        raise ValueError(f'Unsupported timeframe for freshness check: {timeframe}')
+    last_open = pd.Timestamp(last_bar_open)
+    if last_open.tzinfo is None:
+        last_open = last_open.tz_localize('UTC')
+    else:
+        last_open = last_open.tz_convert('UTC')
+    current = pd.Timestamp.now(tz='UTC') if now is None else pd.Timestamp(now)
+    if current.tzinfo is None:
+        current = current.tz_localize('UTC')
+    else:
+        current = current.tz_convert('UTC')
+    last_bar_close = last_open + pd.Timedelta(seconds=seconds)
+    age_seconds = max(0.0, (current - last_bar_close).total_seconds())
+    limit_seconds = float(max_age_bars * seconds)
+    return {
+        'fresh': age_seconds <= limit_seconds,
+        'age_seconds': age_seconds,
+        'limit_seconds': limit_seconds,
+        'last_bar_open': last_open.isoformat(),
+        'last_bar_close': last_bar_close.isoformat(),
+    }
+
+
 class Engine:
     def __init__(self, send):
         self.send = send
@@ -140,6 +168,14 @@ class Engine:
         self.last_scan_at[key]=diag['scan_time']; self.last_diagnostics[key]=diag
         try:
             df=fetch(symbol,tf,period=MODEL_HISTORY_BARS); diag['raw_bars']=len(df)
+            if len(df) < 2:
+                diag['reject']='insufficient_raw_bars'; self.last_diagnostics[key]=diag; return None
+            freshness=market_bar_freshness(df.index[-1],tf)
+            diag['market_data_freshness']=freshness
+            if not freshness['fresh']:
+                diag['reject']='stale_market_data'
+                self.last_diagnostics[key]=diag
+                return None
             x=self._enrich(tf,add_features(df).dropna(),symbol); diag['feature_bars']=len(x)
             if len(x)<300: diag['reject']='insufficient_feature_bars'; return None
             if tf not in ai.models: diag['reject']='model_not_ready'; return None
