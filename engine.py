@@ -1,4 +1,6 @@
+import os
 import time
+from urllib.parse import urlsplit
 import threading
 import traceback
 from datetime import datetime, timezone
@@ -6,12 +8,79 @@ import pandas as pd
 from config import *
 from market import fetch, add_features, confirmed_pivots
 from ai_engine import GoldAI
-from decision import build_setup
+from decision import build_setup, _score_direction
 from db import DB
+from research.isolated_repaired.actual_outcome_model import ActualOutcomeModel
+
+
+def market_bar_freshness(last_bar_open, timeframe, now=None, max_age_bars=3):
+    """Check latest provider candle age; fail closed on stale/out-of-order data."""
+    seconds = {'5m': 300, '15m': 900, '1h': 3600}.get(timeframe)
+    if seconds is None:
+        raise ValueError(f'Unsupported timeframe for freshness check: {timeframe}')
+    last_open = pd.Timestamp(last_bar_open)
+    if last_open.tzinfo is None:
+        last_open = last_open.tz_localize('UTC')
+    else:
+        last_open = last_open.tz_convert('UTC')
+    current = pd.Timestamp.now(tz='UTC') if now is None else pd.Timestamp(now)
+    if current.tzinfo is None:
+        current = current.tz_localize('UTC')
+    else:
+        current = current.tz_convert('UTC')
+    last_bar_close = last_open + pd.Timedelta(seconds=seconds)
+    age_seconds = max(0.0, (current - last_bar_close).total_seconds())
+    limit_seconds = float(max_age_bars * seconds)
+    return {
+        'fresh': age_seconds <= limit_seconds,
+        'age_seconds': age_seconds,
+        'limit_seconds': limit_seconds,
+        'last_bar_open': last_open.isoformat(),
+        'last_bar_close': last_bar_close.isoformat(),
+    }
+
 
 class Engine:
     def __init__(self, send):
         self.send = send
+        research_runtime = os.getenv('RESEARCH_RUNTIME', 'false').strip().lower() in ('1', 'true', 'yes', 'on')
+        self.outcome_model = None
+        self.apply_actual_outcome_model = False
+        if research_runtime:
+            read_url = os.getenv('RESEARCH_DATABASE_URL', '').strip()
+            write_url = os.getenv('RESEARCH_WRITE_DATABASE_URL', '').strip()
+            if not read_url or not write_url:
+                raise RuntimeError(
+                    'RESEARCH_RUNTIME requires separate RESEARCH_DATABASE_URL (read-only source) '
+                    'and RESEARCH_WRITE_DATABASE_URL (isolated writable research database).'
+                )
+            read_parts = urlsplit(read_url)
+            write_parts = urlsplit(write_url)
+            same_database = (
+                read_url.rstrip('/') == write_url.rstrip('/')
+                or (
+                    read_parts.path.rstrip('/').lower()
+                    == write_parts.path.rstrip('/').lower()
+                )
+            )
+            if same_database:
+                raise RuntimeError(
+                    'Research source and write databases must have different database names/paths.'
+                )
+            # DB uses DATABASE_URL for all writable signal/audit tables. Pin it
+            # to the isolated research DB before constructing DB; historical
+            # outcomes are loaded only through the read-only adapter.
+            os.environ['DATABASE_URL'] = write_url
+            self.outcome_model = ActualOutcomeModel(read_url)
+            self.apply_actual_outcome_model = (
+                os.getenv('RESEARCH_APPLY_ACTUAL_OUTCOME_MODEL', 'false').strip().lower()
+                in ('1', 'true', 'yes', 'on')
+            )
+        elif os.getenv('DATABASE_URL', '').strip():
+            raise RuntimeError(
+                'Safety stop: this research branch refuses DATABASE_URL unless '
+                'RESEARCH_RUNTIME=true and a distinct RESEARCH_WRITE_DATABASE_URL is set.'
+            )
         self.db = DB(DB_PATH)
         self.ai = {a['symbol']: GoldAI() for a in ASSETS.values()}
         # Retire only the legacy BTC 1h paper experiment; live signals remain untouched.
@@ -99,6 +168,14 @@ class Engine:
         self.last_scan_at[key]=diag['scan_time']; self.last_diagnostics[key]=diag
         try:
             df=fetch(symbol,tf,period=MODEL_HISTORY_BARS); diag['raw_bars']=len(df)
+            if len(df) < 2:
+                diag['reject']='insufficient_raw_bars'; self.last_diagnostics[key]=diag; return None
+            freshness=market_bar_freshness(df.index[-1],tf)
+            diag['market_data_freshness']=freshness
+            if not freshness['fresh']:
+                diag['reject']='stale_market_data'
+                self.last_diagnostics[key]=diag
+                return None
             x=self._enrich(tf,add_features(df).dropna(),symbol); diag['feature_bars']=len(x)
             if len(x)<300: diag['reject']='insufficient_feature_bars'; return None
             if tf not in ai.models: diag['reject']='model_not_ready'; return None
@@ -122,6 +199,40 @@ class Engine:
                 t15=ctx.get('15m',{}).get('trend',0); t1h=ctx.get('1h',{}).get('trend',0); context['trend']=1 if t15>0 and t1h>0 else (-1 if t15<0 and t1h<0 else 0)
             elif tf=='15m': context['trend']=ctx.get('1h',{}).get('trend',0)
             diag['context_trend']=context['trend']
+
+            # The actual-outcome model is a second layer trained only on
+            # previously closed real signals from the read-only source DB.
+            # Its predictions are shadow diagnostics unless the isolated
+            # research runtime explicitly enables candidate execution.
+            candidate_probs = {}
+            if self.outcome_model is not None:
+                for direction in ('BUY', 'SELL'):
+                    base_prob = probs.get(direction)
+                    if base_prob is None:
+                        candidate_probs[direction] = None
+                        continue
+                    base_score = round(_score_direction(row, direction, base_prob, context), 1)
+                    candidate_probs[direction] = self.outcome_model.predict(
+                        row, direction, round(float(base_prob), 3), base_score,
+                        symbol=symbol, timeframe=tf
+                    )
+                diag['actual_outcome_training_rows'] = self.outcome_model.training_rows
+                diag['actual_outcome_tp_rows'] = self.outcome_model.tp_rows
+                diag['actual_outcome_sl_rows'] = self.outcome_model.sl_rows
+                diag['actual_outcome_model_error'] = self.outcome_model.last_error
+                diag['actual_outcome_ai'] = {
+                    k: (round(v, 4) if v is not None else None)
+                    for k, v in candidate_probs.items()
+                }
+                if self.apply_actual_outcome_model:
+                    if not any(v is not None for v in candidate_probs.values()):
+                        diag['reject'] = 'actual_outcome_model_not_ready'
+                        self.last_diagnostics[key] = diag
+                        return None
+                    probs = candidate_probs
+                    diag['probability_source'] = 'actual_outcome_meta_model'
+                else:
+                    diag['probability_source'] = 'original_xgboost_shadow'
 
             # Build both directional shadow candidates independently of live
             # acceptance filters. These are research-only and never create trades.
@@ -163,7 +274,7 @@ class Engine:
             diag['reject']=f'exception:{type(exc).__name__}:{exc}'; self.last_diagnostics[key]=diag; raise
 
     def _evaluate_pending_scan_audit(self, symbol, timeframe, frame):
-        """Resolve research-only shadow candidates using completed OHLC bars."""
+        """Resolve shadow candidates using the same two-phase lifecycle as live signals."""
         horizon = max(1, int(SIGNAL_LABEL_HORIZON_BARS))
         completed = frame.iloc[:-1] if len(frame) > 1 else frame.iloc[0:0]
         if completed.empty:
@@ -177,42 +288,56 @@ class Engine:
             try:
                 item = dict(raw_item)
                 signal_time = pd.Timestamp(item['candle_time'])
-                pos = completed.index.get_indexer([signal_time])[0]
-                if pos < 0:
+                future = completed.loc[completed.index > signal_time]
+                if future.empty:
                     continue
-                future = completed.iloc[pos + 1:pos + 1 + horizon]
+                entry_window = future.iloc[:horizon]
                 for direction in ('BUY', 'SELL'):
                     prefix = direction.lower()
                     entry = item.get(f'{prefix}_entry')
                     if entry is None or item.get(f'{prefix}_outcome') is not None:
                         continue
-                    sl = float(item[f'{prefix}_sl']); tp = float(item[f'{prefix}_tp']); entry = float(entry)
-                    activated = False
+                    entry = float(entry)
+                    sl = float(item[f'{prefix}_sl'])
+                    tp = float(item[f'{prefix}_tp'])
+                    touches = entry_window[
+                        (entry_window['Low'] <= entry) & (entry_window['High'] >= entry)
+                    ]
+                    if touches.empty:
+                        # A pending setup is only expired after 48 complete
+                        # bars have passed. It is not labelled a loss.
+                        if len(entry_window) >= horizon:
+                            self.db.resolve_scan_audit_candidate(
+                                item['id'], direction, 'NO_ENTRY', horizon
+                            )
+                        continue
+
+                    activation_time = touches.index[0]
+                    after_activation = future.loc[future.index >= activation_time]
                     outcome = None
                     evaluated = 0
-                    for _, bar in future.iterrows():
+                    for candle_time, bar in after_activation.iterrows():
                         evaluated += 1
-                        high = float(bar['High']); low = float(bar['Low'])
-                        if not activated:
-                            if low <= entry <= high:
-                                activated = True
-                                # Entry/exit ordering inside one OHLC bar is unknowable.
-                                if (low <= sl if direction == 'BUY' else high >= sl) or (high >= tp if direction == 'BUY' else low <= tp):
-                                    outcome = 'SL'
-                                    break
+                        high = float(bar['High'])
+                        low = float(bar['Low'])
+                        if candle_time == activation_time:
+                            # Entry and exit order cannot be recovered from OHLC.
+                            outcome = self._activation_bar_exit(
+                                direction, high, low, sl, tp
+                            )
+                            if outcome:
+                                break
                             continue
-                        hit_sl = low <= sl if direction == 'BUY' else high >= sl
-                        hit_tp = high >= tp if direction == 'BUY' else low <= tp
-                        if hit_sl:
-                            outcome = 'SL'
+                        outcome = self._bar_exit(direction, high, low, sl, tp)
+                        if outcome:
                             break
-                        if hit_tp:
-                            outcome = 'TP'
-                            break
-                    if outcome is None and len(future) >= horizon:
-                        outcome = 'TIMEOUT' if activated else 'NO_ENTRY'
+
+                    # An activated trade with no observed TP/SL remains open;
+                    # never manufacture a TIMEOUT from the 48-bar entry window.
                     if outcome is not None:
-                        self.db.resolve_scan_audit_candidate(item['id'], direction, outcome, evaluated)
+                        self.db.resolve_scan_audit_candidate(
+                            item['id'], direction, outcome, evaluated
+                        )
             except Exception as exc:
                 print(f"[scan-audit] resolve failed id={item.get('id')}: {type(exc).__name__}: {exc}", flush=True)
 
@@ -288,8 +413,23 @@ class Engine:
                     if s['status']=='WAITING':
                         after=pd.Timestamp(s['candle_time'])
                         pending=df.loc[df.index > after]
-                        touched=pending[(pending['Low'] <= float(s['entry'])) & (pending['High'] >= float(s['entry']))]
+                        entry_horizon=max(1,int(SIGNAL_LABEL_HORIZON_BARS))
+                        entry_window=pending.iloc[:entry_horizon]
+                        touched=entry_window[
+                            (entry_window['Low'] <= float(s['entry'])) &
+                            (entry_window['High'] >= float(s['entry']))
+                        ]
                         if touched.empty:
+                            # Do not expire on an incomplete 48th candle.
+                            # Only complete candles consume the pending-entry budget.
+                            completed_pending=completed.loc[completed.index > after]
+                            if len(completed_pending) >= entry_horizon:
+                                self.db.cancel(s['id'],'ENTRY_EXPIRED_48_BARS')
+                                self.send(
+                                    f'⌛ <b>انتهت صلاحية انتظار الدخول — {asset["label"]}</b>\\n'
+                                    f'لم يصل السعر إلى مستوى الدخول خلال {entry_horizon} شمعة مكتملة؛ '
+                                    'أُلغيت الإشارة دون تسجيلها كصفقة خاسرة.'
+                                )
                             continue
                         activation_time=touched.index[0]
                         self.db.activate(s['id'],s['entry'],activation_time.isoformat())

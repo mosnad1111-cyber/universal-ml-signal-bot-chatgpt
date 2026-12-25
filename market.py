@@ -150,7 +150,22 @@ def _fetch_binance_rest(timeframe: str, requested_bars: int) -> pd.DataFrame:
     ])
     frame = frame.drop_duplicates(subset=['open_time'], keep='last').sort_values('open_time')
     frame.index = pd.to_datetime(frame.pop('open_time'), unit='ms', utc=True)
-    frame = frame[['Open','High','Low','Close','Volume']].apply(pd.to_numeric, errors='coerce').dropna()
+    frame = frame.rename(columns={
+        'quote_volume': 'quote_volume',
+        'trades': 'trade_count',
+        'taker_buy_base': 'taker_buy_base_volume',
+        'taker_buy_quote': 'taker_buy_quote_volume',
+    })
+    numeric = [
+        'Open', 'High', 'Low', 'Close', 'Volume', 'quote_volume',
+        'trade_count', 'taker_buy_base_volume', 'taker_buy_quote_volume'
+    ]
+    frame[numeric] = frame[numeric].apply(pd.to_numeric, errors='coerce')
+    frame = frame.dropna(subset=numeric)
+    frame = frame[frame['Volume'] > 0].copy()
+    frame['taker_buy_ratio'] = (
+        frame['taker_buy_base_volume'] / frame['Volume']
+    ).clip(lower=0.0, upper=1.0)
     frame = frame.tail(requested_bars)
     if len(frame) < 250:
         raise RuntimeError(f'Binance REST: عدد الشموع الصالحة {len(frame)} أقل من 250.')
@@ -200,7 +215,7 @@ def _normalize_dukascopy_gold(raw: pd.DataFrame) -> pd.DataFrame:
     return frame
 
 
-def _dukascopy_interval(timeframe: str):
+def _dukascopy_interval(timeframe: str, offer_side: str = 'BID'):
     if _duka is None or _duka_instruments is None:
         raise RuntimeError(
             f'مكتبة Dukascopy غير متاحة: {_DUKA_IMPORT_ERROR}. '
@@ -213,15 +228,18 @@ def _dukascopy_interval(timeframe: str):
     interval = getattr(_duka, interval_name, None)
     if interval is None:
         raise RuntimeError(f'فريم Dukascopy غير متاح في المكتبة: {timeframe}')
-    side = getattr(_duka, 'OFFER_SIDE_BID', None)
+    side_name = 'OFFER_SIDE_' + str(offer_side).upper()
+    side = getattr(_duka, side_name, None)
     if side is None:
-        raise RuntimeError('مكتبة Dukascopy لا توفر تسعير BID المطلوب.')
+        raise RuntimeError(f'مكتبة Dukascopy لا توفر تسعير {offer_side} المطلوب.')
     return instrument, interval, side
 
 
-def _fetch_dukascopy_range(timeframe: str, start: pd.Timestamp, end: pd.Timestamp) -> pd.DataFrame:
-    """Fetch a UTC range in monthly chunks with bounded retries."""
-    instrument, interval, side = _dukascopy_interval(timeframe)
+def _fetch_dukascopy_range(
+    timeframe: str, start: pd.Timestamp, end: pd.Timestamp, offer_side: str = 'BID'
+) -> pd.DataFrame:
+    """Fetch a UTC range in monthly chunks for one explicit Dukascopy quote side."""
+    instrument, interval, side = _dukascopy_interval(timeframe, offer_side)
     chunks = []
     cursor = pd.Timestamp(start).tz_convert('UTC').replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     end = pd.Timestamp(end).tz_convert('UTC')
@@ -268,8 +286,34 @@ def _fetch_dukascopy_range(timeframe: str, start: pd.Timestamp, end: pd.Timestam
     return merged
 
 
+def _fetch_dukascopy_gold_sides(timeframe: str, start: pd.Timestamp, end: pd.Timestamp) -> pd.DataFrame:
+    """Return BID OHLC plus a timestamp-aligned historical ASK-BID close-spread proxy.
+
+    BID remains the strategy price series for exact signal-price parity. The
+    spread field is added only when ASK candles are available for every BID
+    timestamp; no current spread or synthetic fill is substituted.
+    """
+    bid = _fetch_dukascopy_range(timeframe, start, end, offer_side='BID')
+    try:
+        ask = _fetch_dukascopy_range(timeframe, start, end, offer_side='ASK')
+        ask_close = ask['Close'].reindex(bid.index)
+        spread = (ask_close - bid['Close']).where(ask_close > bid['Close'])
+        if spread.isna().any() or not np.isfinite(spread.to_numpy(dtype=float)).all():
+            raise RuntimeError('ASK history does not fully align with BID candle timestamps')
+        bid['SpreadClose'] = spread.astype(float)
+        bid.attrs['bid_ask_history'] = 'Dukascopy historical BID+ASK candles'
+        bid.attrs['spread_semantics'] = 'same-candle close ASK minus BID; OHLC proxy, not tick-synchronous spread'
+    except Exception as exc:
+        # Keep valid BID data available to the original strategy, but do not
+        # fabricate an ASK or spread value for the candidate model.
+        bid.attrs['bid_ask_history'] = 'unavailable'
+        bid.attrs['spread_error'] = f'{type(exc).__name__}: {exc}'
+        print(f'[market] WARNING Dukascopy ASK history unavailable for {timeframe}: {type(exc).__name__}: {exc}', flush=True)
+    return bid
+
+
 def _fetch_dukascopy_gold(timeframe: str, requested_bars: int) -> pd.DataFrame:
-    """Load historical XAU/USD once, then refresh the recent three-day window periodically."""
+    """Load historical XAU/USD BID candles and aligned ASK spread history when available."""
     now = pd.Timestamp.now(tz='UTC')
     key = (timeframe, int(requested_bars))
     with _cache_lock:
@@ -279,7 +323,7 @@ def _fetch_dukascopy_gold(timeframe: str, requested_bars: int) -> pd.DataFrame:
         seconds_per_bar = {'5m': 300, '15m': 900, '1h': 3600}[timeframe]
         history_start = now - pd.Timedelta(seconds=seconds_per_bar * max(250, requested_bars) * 1.08)
         history_start -= pd.Timedelta(days=2)
-        frame = _fetch_dukascopy_range(timeframe, history_start, now)
+        frame = _fetch_dukascopy_gold_sides(timeframe, history_start, now)
         frame = frame.tail(requested_bars)
         if len(frame) < 250:
             raise RuntimeError(f'Dukascopy XAU/USD {timeframe}: التاريخ المتاح {len(frame)} شمعة فقط.')
@@ -298,9 +342,14 @@ def _fetch_dukascopy_gold(timeframe: str, requested_bars: int) -> pd.DataFrame:
 
     # Only re-download the recent window; keep the large historical training set in memory.
     recent_start = now - pd.Timedelta(days=3)
-    recent = _fetch_dukascopy_range(timeframe, recent_start, now)
+    recent = _fetch_dukascopy_gold_sides(timeframe, recent_start, now)
     frame = pd.concat([old_frame, recent])
     frame = frame[~frame.index.duplicated(keep='last')].sort_index().tail(requested_bars)
+    # If ASK was missing on the refresh, drop the optional spread series rather
+    # than leaving NaNs that could either break feature assembly or look like
+    # zero spread after a later fill.
+    if 'SpreadClose' in frame.columns and frame['SpreadClose'].isna().any():
+        frame = frame.drop(columns=['SpreadClose'])
     if len(frame) < 250:
         raise RuntimeError(f'Dukascopy XAU/USD {timeframe}: بعد التحديث بقيت {len(frame)} شمعة فقط.')
     with _cache_lock:
@@ -330,7 +379,17 @@ def fetch(symbol: str, timeframe: str, period=None) -> pd.DataFrame:
     if symbol == 'TVC:GOLD':
         df = _fetch_dukascopy_gold(timeframe, requested_bars)
         df.attrs['market_data_source'] = 'Dukascopy XAU/USD BID historical OHLC'
-        df.attrs['market_data_warning'] = 'Volume is the existing constant neutral proxy, not traded volume.'
+        if 'SpreadClose' in df.columns:
+            df.attrs['market_data_source'] = 'Dukascopy XAU/USD BID+ASK historical OHLC'
+            df.attrs['market_data_warning'] = (
+                'SpreadClose is matched-timeframe ASK close minus BID close; '
+                'it is an OHLC proxy, not tick-synchronous spread. Volume remains a neutral proxy.'
+            )
+        else:
+            df.attrs['market_data_warning'] = (
+                'Historical ASK candles unavailable/alignment incomplete; spread fields omitted. '
+                'Volume is a neutral proxy, not traded volume.'
+            )
         with _cache_lock:
             _cache[cache_key] = (time.time(), df.copy())
         return df
@@ -342,7 +401,9 @@ def fetch(symbol: str, timeframe: str, period=None) -> pd.DataFrame:
         try:
             df = _fetch_binance_rest(timeframe, requested_bars)
             df.attrs['market_data_source'] = 'Binance Spot REST BTC/USDT historical klines'
-            df.attrs['market_data_warning'] = 'Binance base-asset volume is provided for BTC/USDT.'
+            df.attrs['market_data_warning'] = (
+                'Includes quote volume, trade count, taker-buy base/quote volume and taker-buy ratio.'
+            )
             with _cache_lock:
                 _cache[cache_key] = (time.time(), df.copy())
             return df
@@ -418,6 +479,16 @@ def add_features(df: pd.DataFrame) -> pd.DataFrame:
     x['ret1']=c.pct_change(1); x['ret3']=c.pct_change(3); x['ret6']=c.pct_change(6); x['range']=(h-l)/c; x['body']=(c-x['Open'])/x['Open']
     x['upper_wick']=(h-pd.concat([x['Open'],c],axis=1).max(axis=1))/c; x['lower_wick']=(pd.concat([x['Open'],c],axis=1).min(axis=1)-l)/c
     x['vol_ma20']=x['Volume'].rolling(20).mean(); x['vol_ratio']=x['Volume']/x['vol_ma20'].replace(0,np.nan)
+    # Optional market-microstructure features are created only from actual
+    # provider fields. Missing sources stay absent rather than being zero-filled.
+    if 'taker_buy_ratio' in x.columns:
+        x['taker_buy_imbalance'] = 2.0 * pd.to_numeric(x['taker_buy_ratio'], errors='coerce') - 1.0
+    if 'trade_count' in x.columns:
+        x['trade_count_log'] = np.log1p(pd.to_numeric(x['trade_count'], errors='coerce').clip(lower=0))
+    if 'quote_volume' in x.columns:
+        x['quote_volume_log'] = np.log1p(pd.to_numeric(x['quote_volume'], errors='coerce').clip(lower=0))
+    if 'SpreadClose' in x.columns:
+        x['spread_atr'] = pd.to_numeric(x['SpreadClose'], errors='coerce') / x['atr'].replace(0, np.nan)
     x['high20']=h.rolling(20).max().shift(1); x['low20']=l.rolling(20).min().shift(1); x['high50']=h.rolling(50).max().shift(1); x['low50']=l.rolling(50).min().shift(1)
     x['dist_ema20']=(c-x['ema20'])/x['atr'].replace(0,np.nan); x['dist_ema50']=(c-x['ema50'])/x['atr'].replace(0,np.nan); x['dist_ema200']=(c-x['ema200'])/x['atr'].replace(0,np.nan)
     x['atr_rank']=x['atr_pct'].rolling(100).rank(pct=True); x['trend_strength']=(x['ema20']-x['ema50'])/x['atr'].replace(0,np.nan)
