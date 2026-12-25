@@ -170,8 +170,8 @@ class GoldAI:
         valid_by_direction = {d: base_valid & labels[d].notna() for d in (1, 0)}
         all_valid_idx = base.index[valid_by_direction[1] | valid_by_direction[0]]
         # In fast walk-forward mode, the caller supplies only history available
-        # at the fold's decision timestamp. Labels near the end remain NaN until
-        # their full outcome horizon matures, so these rows are safe to train on.
+        # at the fold's decision timestamp. Labels remain NaN until a complete
+        # Entry-to-TP/SL lifecycle is observable inside that supplied history.
         # Avoid a second internal split/purge: it needlessly removes valid rows
         # from already-small strategy-specific folds. Normal/live fitting keeps
         # its chronological validation and purge path below.
@@ -346,7 +346,7 @@ class GoldAI:
         default_pred = (pv >= default_cutoff).astype(int)
         metrics={
             'engine':engine,'training_rows':int(len(Xtr)),'validation_rows':int(len(Xv)),
-            'training_candles':int(len(set(train.index))),'validation_candles':int(len(set(val.index))),'purged_candles':int(purged_candles),
+            'training_candles':int(len(set(train.index))),'validation_candles':int(len(set(val.index))),'purged_lifecycle_rows':int(purged_candles),
             'auc':float(roc_auc_score(yv,pv)) if yv.nunique()==2 else None,
             'accuracy':float(accuracy_score(yv,default_pred)),
             'precision':float(precision_score(yv,default_pred,zero_division=0)),
