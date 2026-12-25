@@ -8,9 +8,30 @@ FEATURES=("rsi","atr_pct","ret1","ret3","ret6","range","body","vol_ratio",
 OPTIONAL_FEATURES=("taker_buy_ratio","taker_buy_imbalance","trade_count_log",
  "quote_volume_log","spread_atr")
 MIN_ROWS,MIN_CLASS,L2=70,20,5.0
+from config import SIGNAL_LABEL_HORIZON_BARS as MAX_ENTRY_WAIT_BARS
 
 def _dt(v):
  return v if isinstance(v,datetime) else datetime.fromisoformat(str(v).replace("Z","+00:00"))
+
+def _entry_wait_bars(r):
+ if "candle_time" not in r and "activation_candle_time" not in r:
+  return 0.0
+ if not r.get("candle_time") or not r.get("activation_candle_time"):
+  return None
+ seconds={"5m":300,"15m":900,"1h":3600}.get(str(r.get("timeframe")))
+ if not seconds:
+  return None
+ try:
+  delta=(_dt(r["activation_candle_time"])-_dt(r["candle_time"])).total_seconds()
+ except (TypeError,ValueError):
+  return None
+ if delta < 0:
+  return None
+ return delta/seconds
+
+def _eligible_for_new_lifecycle(r):
+ wait=_entry_wait_bars(r)
+ return wait is not None and wait <= MAX_ENTRY_WAIT_BARS
 
 def _feature_dict(r):
  f=r.get("features_json") or r.get("features") or {}
@@ -98,6 +119,7 @@ def walk_forward(rows):
  for src in rows:
   r=dict(src); r["_created"]=_dt(r["created_at"]); r["_closed"]=_dt(r["closed_at"])
   if r["result"] not in ("TP","SL"):continue
+  if not _eligible_for_new_lifecycle(r):continue
   _x(r); data.append(r)
  data.sort(key=lambda r:(r["_created"],int(r.get("id") or 0)))
  out=[]
@@ -151,15 +173,18 @@ def actual_performance(rows):
   "groups":{k:summarize(v) for k,v in sorted(grouped.items())}}
 
 def report(rows):
- p=walk_forward(rows); o=[(r["y"],r["original"]) for r in p]
+ eligible=[r for r in rows if r.get("result") in ("TP","SL") and _eligible_for_new_lifecycle(r)]
+ p=walk_forward(eligible); o=[(r["y"],r["original"]) for r in p]
  c=[(r["y"],r["candidate"]) for r in p]; b=[(r["y"],r["baseline"]) for r in p]
  g={}
  for r in p:g.setdefault(f'{r["symbol"]}|{r["timeframe"]}|{r["direction"]}',[]).append(r)
- optional_coverage={k:sum(1 for r in rows if _feature_dict(r).get(k) is not None) for k in OPTIONAL_FEATURES}
- return {"source_rows":len(rows),"common_test_rows":len(p),"coverage":len(p)/len(rows) if rows else 0,
+ optional_coverage={k:sum(1 for r in eligible if _feature_dict(r).get(k) is not None) for k in OPTIONAL_FEATURES}
+ return {"source_rows":len(rows),"lifecycle_eligible_rows":len(eligible),
+  "canceled_entry_expired_rows":len(rows)-len(eligible),
+  "common_test_rows":len(p),"coverage":len(p)/len(eligible) if eligible else 0,
   "original_ai":metrics(o),"candidate":metrics(c),"rolling_prevalence_baseline":metrics(b),
   "paired_bootstrap":_bootstrap(o,c) if p else {},
-  "actual_trade_performance":actual_performance(rows),
+  "actual_trade_performance":actual_performance(eligible),
   "market_feature_coverage":optional_coverage,
   "groups":{k:{"n":len(v),"original":metrics([(r["y"],r["original"]) for r in v]),
    "candidate":metrics([(r["y"],r["candidate"]) for r in v])} for k,v in g.items()}}
@@ -169,7 +194,8 @@ def load_read_only(url=None):
  if not url:raise RuntimeError("RESEARCH_DATABASE_URL is required")
  import psycopg
  from psycopg.rows import dict_row
- sql="""SELECT id,symbol,timeframe,direction,result,created_at,closed_at,ai_prob,score,entry,sl,tp,features_json
+ sql="""SELECT id,symbol,timeframe,direction,result,created_at,closed_at,
+ candle_time,activation_candle_time,ai_prob,score,entry,sl,tp,features_json
  FROM signals WHERE status='CLOSED' AND result IN ('TP','SL')
  AND features_json IS NOT NULL ORDER BY created_at,id"""
  with psycopg.connect(url,row_factory=dict_row,options="-c default_transaction_read_only=on") as c:
