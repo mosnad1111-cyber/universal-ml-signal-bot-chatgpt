@@ -65,3 +65,21 @@ The adapter is diagnostics-only by default. To run the copied bot as an isolated
 The engine refuses to start in research mode without both database URLs, and it refuses identical source/write URLs. It also refuses a configured DATABASE_URL unless the research runtime and separate write DB have been explicitly configured. The original production DB is only the read-only source; no migrations or inserts are issued against it by this adapter.
 
 Do not enable candidate execution simply because the model can be fitted. The old trade sample is small, and historic trades do not contain the new optional market features. Keep the candidate in shadow mode until a fresh walk-forward replay and a separate forward paper test support it.
+
+
+## Historical same-signal replay — 25 December 2026
+
+The read-only source database contained 249 completed real signals (118 TP, 131 SL). The new 48-completed-candle Entry rule would have accepted 247 and expired 2 pending entries before activation. Both excluded historical entries eventually closed as SL: one Gold 1h signal waited 100 bars and one BTC 5m signal waited 133 bars. A separate freshness guard also prevents new signals from being created from stale market candles, which is relevant to the Gold weekend case.
+
+On the 247 lifecycle-eligible trades, the recorded entry/SL/TP levels imply **+107.013R** before commissions, spread and slippage (118 TP, 129 SL; expectancy +0.433R/trade; profit factor 1.83). Keeping all 249 original executions instead gives +105.013R. The difference is entirely the two late-entry SLs that the new pending-entry rule would have cancelled; it is not an AI-model profit gain.
+
+The actual-outcome meta-model was evaluated walk-forward on the same eligible signals, predicting each one only from earlier closed eligible trades. It produced 174 common test predictions (70.4% coverage; minimum 70 earlier trades and at least 20 per class). On those events:
+
+- Original AI: AUC 0.500, Brier 0.2580, log loss 0.7106, accuracy 54.0%, balanced accuracy 51.6%.
+- Actual-outcome candidate: AUC 0.528, Brier 0.2495, log loss 0.6921, accuracy 50.6%, balanced accuracy 50.7%.
+- Candidate precision/recall at 0.50: 47.2% / 51.9%; original AI: 52.0% / 16.0%.
+- Paired bootstrap 95% intervals for candidate-minus-original were [-0.079, +0.148] for AUC and [-0.0281, +0.0100] for Brier. Both intervals include zero.
+
+This is a mixed and not statistically conclusive result: probability ranking/calibration and recall move in the candidate's favor, while threshold accuracy, balanced accuracy and precision are lower. The candidate must remain in shadow mode; it is not evidence that it should replace the original AI.
+
+None of the 247 eligible historical snapshots contains taker-buy flow, trade-count/quote-volume, or Gold spread fields (coverage 0/247 for each optional feature). Therefore this walk-forward comparison uses the features actually saved by the original bot. The new data pipeline collects these fields for future research signals; it does not retroactively fabricate them for this sample.
