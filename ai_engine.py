@@ -22,36 +22,36 @@ FEATURES = BASE_FEATURES + CONTEXT_FEATURES + ['direction']
 
 
 def _label_direction(x, direction, horizon, rr=2.0, divisor=3.6, sl_atr_mult=1.15, strategy='baseline', timeframe=None):
-    """Label the outcome of the same entry/SL/TP geometry used by live build_setup.
+    """Match the live signal lifecycle: wait for Entry, then hold until TP/SL.
 
-    The label is attached to the signal candle. Entry activation and exits are
-    evaluated only on subsequent candles, matching the live monitor/backtest.
+    Entry is allowed during the first horizon completed candles after the
+    signal candle. After Entry, the trade remains active without a time expiry.
+    Ambiguous Entry-candle exits are conservatively labelled SL, consistent
+    with Engine.monitor(). No-entry and still-open samples remain unlabeled.
     """
     y = np.full(len(x), np.nan)
-    close = x['Close'].to_numpy(dtype=float)
     high = x['High'].to_numpy(dtype=float)
     low = x['Low'].to_numpy(dtype=float)
+    close = x['Close'].to_numpy(dtype=float)
     atr = x['atr'].to_numpy(dtype=float)
     high20 = x['high20'].to_numpy(dtype=float)
     low20 = x['low20'].to_numpy(dtype=float)
+    entry_horizon = max(1, int(horizon))
 
     if not np.isfinite(divisor) or divisor <= 0 or not np.isfinite(sl_atr_mult) or sl_atr_mult <= 0:
         raise ValueError("divisor and sl_atr_mult must be positive finite numbers")
 
-    for i in range(max(0, len(x) - horizon)):
+    for i in range(max(0, len(x) - 1)):
         if not all(np.isfinite(v) for v in (close[i], atr[i], high20[i], low20[i])) or atr[i] <= 0:
             continue
 
         span = max(high20[i] - low20[i], atr[i])
-        # Baseline geometry does not depend on these indicators; default them only
-        # for lightweight callers/tests that provide OHLC plus ATR/range columns.
         ema20 = float(x['ema20'].iloc[i]) if 'ema20' in x else float(close[i])
         ema50 = float(x['ema50'].iloc[i]) if 'ema50' in x else float(close[i])
         ema200 = float(x['ema200'].iloc[i]) if 'ema200' in x else float(close[i])
         rsi = float(x['rsi'].iloc[i]) if 'rsi' in x else 50.0
         macd_hist = float(x['macd_hist'].iloc[i]) if 'macd_hist' in x else 0.0
         is_buy = direction == 1
-        # Match the higher-timeframe direction filter used by live/backtest setup selection.
         ctx15 = float(x['ctx15_trend'].iloc[i]) if 'ctx15_trend' in x else 0.0
         ctx1h = float(x['ctx1h_trend'].iloc[i]) if 'ctx1h_trend' in x else 0.0
         context_trend = 1 if timeframe == '5m' and ctx15 > 0 and ctx1h > 0 else (
@@ -59,13 +59,12 @@ def _label_direction(x, direction, horizon, rr=2.0, divisor=3.6, sl_atr_mult=1.1
                 ctx1h if timeframe == '15m' else 0
             )
         )
-        # Preserve baseline training exactly for a fair comparison with the live model.
-        # The new strategy hypotheses incorporate this filter in both labels and setup selection.
         if strategy != 'baseline':
             if context_trend > 0 and not is_buy:
                 continue
             if context_trend < 0 and is_buy:
                 continue
+
         if strategy == 'baseline':
             if is_buy:
                 entry = max(close[i], low20[i] + span / divisor)
@@ -85,8 +84,6 @@ def _label_direction(x, direction, horizon, rr=2.0, divisor=3.6, sl_atr_mult=1.1
             if not is_breakout:
                 continue
             entry = high20[i] if is_buy else low20[i]
-            # Keep the label geometry identical to decision.build_setup and
-            # within the 0.55–3.0 ATR tradable-risk bounds.
             stop = entry - sl_atr_mult * atr[i] if is_buy else entry + sl_atr_mult * atr[i]
         elif strategy == 'momentum_continuation':
             aligned = (ema20 > ema50 > ema200) if is_buy else (ema20 < ema50 < ema200)
@@ -97,43 +94,49 @@ def _label_direction(x, direction, horizon, rr=2.0, divisor=3.6, sl_atr_mult=1.1
             stop = entry - sl_atr_mult * atr[i] if is_buy else entry + sl_atr_mult * atr[i]
         else:
             raise ValueError(f'Unknown strategy: {strategy}')
+
         risk = entry - stop if is_buy else stop - entry
         target = entry + rr * risk if is_buy else entry - rr * risk
-
         risk_atr = risk / atr[i]
-        # Match the live setup's risk sanity filter; non-tradable geometries
-        # must not become positive training examples.
         if not np.isfinite(risk_atr) or risk_atr < 0.55 or risk_atr > 3.0:
             continue
 
-        active = False
+        # Phase 1: the Entry wait is limited to the configured candle window.
         activation_j = None
-        for j in range(i + 1, min(len(x), i + horizon + 1)):
-            if not active:
-                if not (low[j] <= entry <= high[j]):
-                    # Pending setups do not expire in live trading. Keep looking
-                    # within the label observation window for a real Entry touch.
-                    continue
-                active = True
+        entry_window_end = min(len(x), i + 1 + entry_horizon)
+        for j in range(i + 1, entry_window_end):
+            if low[j] <= entry <= high[j]:
                 activation_j = j
-
-            hit_target = high[j] >= target if direction == 1 else low[j] <= target
-            hit_stop = low[j] <= stop if direction == 1 else high[j] >= stop
-            # If both levels are inside one OHLC candle, conservatively count SL.
-            if hit_target and hit_stop:
-                y[i] = 0
                 break
+        if activation_j is None:
+            continue
+
+        # Entry and exit within the same OHLC candle have unknown ordering.
+        hit_activation_sl = low[activation_j] <= stop if is_buy else high[activation_j] >= stop
+        hit_activation_tp = high[activation_j] >= target if is_buy else low[activation_j] <= target
+        if hit_activation_sl or hit_activation_tp:
+            y[i] = 0
+            continue
+
+        # Phase 2: after activation, the live trade has no 48-bar expiry.
+        for j in range(activation_j + 1, len(x)):
+            hit_stop = low[j] <= stop if is_buy else high[j] >= stop
+            hit_target = high[j] >= target if is_buy else low[j] <= target
             if hit_stop:
                 y[i] = 0
                 break
             if hit_target:
-                # On the activation candle, OHLC cannot prove that Entry was
-                # reached before TP (price may have gapped across Entry). Label
-                # this ambiguous case as a loss rather than leak optimistic
-                # target outcomes into training.
-                y[i] = 0 if j == activation_j else 1
+                y[i] = 1
                 break
     return pd.Series(y, index=x.index)
+
+
+# Optional microstructure fields for the isolated actual-outcome research model.
+# Kept separate from FEATURES so the original XGBoost model remains comparable.
+RESEARCH_MARKET_FEATURES = [
+    'taker_buy_ratio', 'taker_buy_imbalance', 'trade_count_log',
+    'quote_volume_log', 'spread_atr',
+]
 
 class GoldAI:
     def __init__(self):
@@ -141,10 +144,9 @@ class GoldAI:
 
     def fit(self, timeframe, raw_df, rr=2.0, feedback=None, divisor=3.6, sl_atr_mult=1.15, fast_mode=False, strategy='baseline'):
         x = raw_df.copy()
-        horizons = {'5m': 36, '15m': 24, '1h': 18}
-        # This finite horizon is only the training-label observation window.
-        # Unresolved examples stay unlabeled; live trades do not expire by time.
-        horizon = max(horizons.get(timeframe, 24), max(1, int(SIGNAL_LABEL_HORIZON_BARS)))
+        # Exactly 48 completed candles are allowed for a pending Entry.
+        # Once activated, labels remain open until TP or SL, matching the monitor.
+        horizon = max(1, int(SIGNAL_LABEL_HORIZON_BARS))
         labels = {d: _label_direction(x, d, horizon, rr, divisor, sl_atr_mult, strategy, timeframe) for d in (1, 0)}
         base = x[FEATURES[:-1]].copy()
         base_valid = base.notna().all(axis=1)
