@@ -1,5 +1,6 @@
 import os
 import time
+from urllib.parse import urlsplit
 import threading
 import traceback
 from datetime import datetime, timezone
@@ -25,8 +26,19 @@ class Engine:
                     'RESEARCH_RUNTIME requires separate RESEARCH_DATABASE_URL (read-only source) '
                     'and RESEARCH_WRITE_DATABASE_URL (isolated writable research database).'
                 )
-            if read_url.rstrip('/') == write_url.rstrip('/'):
-                raise RuntimeError('Research source and write databases must be different.')
+            read_parts = urlsplit(read_url)
+            write_parts = urlsplit(write_url)
+            same_database = (
+                read_url.rstrip('/') == write_url.rstrip('/')
+                or (
+                    read_parts.path.rstrip('/').lower()
+                    == write_parts.path.rstrip('/').lower()
+                )
+            )
+            if same_database:
+                raise RuntimeError(
+                    'Research source and write databases must have different database names/paths.'
+                )
             # DB uses DATABASE_URL for all writable signal/audit tables. Pin it
             # to the isolated research DB before constructing DB; historical
             # outcomes are loaded only through the read-only adapter.
